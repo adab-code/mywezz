@@ -1,0 +1,101 @@
+# WezTerm Pane para VS Code
+
+Dos formas de usar sesiones reales de WezTerm dentro de VS Code, sin ventana externa.
+
+## 1. Panel TERMINAL (`Pseudoterminal`)
+
+- `Ctrl+Alt+W` — nuevo pane de WezTerm en el panel TERMINAL
+- `Ctrl+Alt+Shift+W` — enganchar al último pane
+- Paleta: «WezTerm Pane: New» / «Attach»
+
+El pane vive en el mux real de WezTerm (Lee tu `wezterm.lua`, keybindings, persistencia).
+VS Code usa xterm.js para pintar el stream ANSI.
+
+## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
+
+- `Ctrl+Alt+C` — abre «WezTerm (Canvas)» como pestaña del editor
+- Paleta: «WezTerm Pane: Open Canvas»
+
+Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
+
+- **Colores Catppuccin Mocha** leídos de `~/.config/wezterm/wezterm.lua`
+- Fuente **JetBrainsMono Nerd Font** 11 px con Consolas como fallback
+- **Truecolor** (`38;2;r;g;b`), **256 colores** (`38;5;n`) y colores ANSI brillantes
+- Negrita, cursiva, subrayado, video inverso
+- Cursor configurable por DECSCUSR (`\x1b[q`): bloque, subrayado o barra, con parpadeo
+- **Scrollback real del mux** con rueda del ratón (hasta 20 000 líneas, como tu config): se pide con `get-text --start-line/-end-line` al abrir el Canvas, porque el core WASM solo mantiene la pantalla viva
+- **Selección** con arrastre, doble clic para seleccionar línea y `Ctrl+C` para copiar
+- **Hipervínculos OSC 8** abribles con clic
+
+## Núcleo real de WezTerm en el Canvas
+
+El Canvas alimenta el crate **`wezterm-term`** compilado a WebAssembly
+(`wasm-pkg/`). Ese módulo procesa el stream ANSI con el parser y la máquina de
+estados reales de WezTerm y expone celdas, atributos y cursor; el `<canvas>`
+solo pinta ese resultado. La insignia superior derecha indica
+`WezTerm core (WASM)` cuando está activo y `renderer compatible` si se usa el
+fallback en TypeScript.
+
+La **sesión** siempre es un pane auténtico del mux de WezTerm. El dibujo usa
+Canvas 2D (no el backend GPU de `wezterm-gui`, que exige una ventana nativa).
+No se desactivó ninguna protección de Windows: la compilación se hace en Docker.
+
+## Bridge
+
+`bridge/wezterm-bridge.exe` (Rust) habla con `wezterm.exe cli --prefer-mux`:
+
+- `spawn` → id de pane
+- `get-text --escapes` → snapshot ANSI completo (sondeo). Se recortan los saltos finales para no desplazar la rejilla y se conservan los espacios iniciales
+- `get-text --start-line/-end-line` → scrollback histórico para el Canvas
+- `send-text` → teclado
+- `adjust-pane-size` → resize direccional (calcula el delta y corrige el signo según el lado del split)
+- `kill-pane` → limpieza
+
+> Nota: WezTerm `20240203-110809` no expone un subcomando CLI para fijar
+> `cols`/`rows` absolutos. El resize funciona en panes con hermanos (probado de
+> 40x24 a 60x24); un pane único no puede cambiar de tamaño desde la CLI.
+
+## Ajustes
+
+- `weztermPane.weztermExe` — ruta a `wezterm.exe`
+- `weztermPane.bridgeExe` — bridge alternativo (opcional)
+- `weztermPane.pollMs` — intervalo de refresco ANSI (por defecto 30)
+
+## Recompilar
+
+```powershell
+cd "$env:USERPROFILE\.vscode\extensions\local.wezterm-pane-0.1.0"
+npm run compile
+npm run build:bridge
+```
+
+Para regenerar el núcleo WASM (requiere Docker):
+
+```powershell
+$ctx = "$env:USERPROFILE\.vscode\extensions\local.wezterm-pane-0.1.0\wasm-src"
+
+# Solo si aún no existe la imagen con wasm-bindgen 0.2.130:
+docker build -t wezterm-bindgen:latest -f "$ctx\Dockerfile.bindgen" $ctx
+
+# Compila wezterm-term a wasm32 (target/ se conserva en el host):
+docker run --rm -v "${ctx}:/build" rust:1.100 sh /build/build.sh
+
+# Genera el glue JS y cópialo a la extensión:
+docker run --rm -v "${ctx}:/work" -w /work wezterm-bindgen:latest `
+  wasm-bindgen --target web --out-dir /work/wasm-pkg `
+  /work/wasm-crate/target/wasm32-unknown-unknown/release/wezterm_wasm.wasm
+Copy-Item "$ctx\wasm-pkg\*" "$env:USERPROFILE\.vscode\extensions\local.wezterm-pane-0.1.0\wasm-pkg\" -Force
+```
+
+Tras instalar/actualizar: **Developer: Reload Window**.
+
+## Respaldo en GitHub
+
+Se versiona la extensión completa (código TS, JS compilado, bridge y su
+binario, `wasm-pkg/` y los archivos parcheados del core en `wasm-src/`). El
+árbol completo de WezTerm `20240203-110809-5046fc22` no se incluye: para
+reconstruir el WASM, descarga ese checkout, copia encima los archivos de
+`wasm-src/` (crate `wasm-crate/` incluido) y ejecuta los comandos Docker de
+arriba.
+
+# mywezz

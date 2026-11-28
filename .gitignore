@@ -1,0 +1,8 @@
+node_modules/
+**/target/
+bridge/build_script_build.exe
+# El árbol de WezTerm es un checkout ajeno; solo se versionan los archivos
+# parcheados que ya están en el índice.
+wasm-src/
+*.log
+.DS_Store

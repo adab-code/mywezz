@@ -1,0 +1,63 @@
+{
+  "name": "wezterm-pane",
+  "displayName": "WezTerm Pane for VS Code",
+  "description": "Real WezTerm sessions inside the VS Code integrated terminal, via the WezTerm mux protocol.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": ["Other"],
+  "activationEvents": [
+    "onCommand:weztermPane.new",
+    "onCommand:weztermPane.attach",
+    "onCommand:weztermPane.rebuildBridge",
+    "onCommand:weztermPane.canvas"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "weztermPane.new", "title": "WezTerm Pane: New" },
+      { "command": "weztermPane.attach", "title": "WezTerm Pane: Attach to last pane" },
+      { "command": "weztermPane.rebuildBridge", "title": "WezTerm Pane: Rebuild bridge binary" },
+      { "command": "weztermPane.canvas", "title": "WezTerm Pane: Open Canvas (renderer propio)" }
+    ],
+    "keybindings": [
+      { "command": "weztermPane.new", "key": "ctrl+alt+w" },
+      { "command": "weztermPane.attach", "key": "ctrl+alt+shift+w" },
+      { "command": "weztermPane.canvas", "key": "ctrl+alt+c" }
+    ],
+    "configuration": {
+      "title": "WezTerm Pane",
+      "properties": {
+        "weztermPane.weztermExe": {
+          "type": "string",
+          "default": "C:\\Program Files\\WezTerm\\wezterm.exe",
+          "description": "Path to wezterm.exe (CLI)."
+        },
+        "weztermPane.bridgeExe": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the compiled bridge executable. Empty means use the bundled one."
+        },
+        "weztermPane.pollMs": {
+          "type": "number",
+          "default": 30,
+          "minimum": 10,
+          "description": "Fallback polling interval in milliseconds."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./tsconfig.json",
+    "build:bridge": "cargo build --release --manifest-path bridge/Cargo.toml && node -e \"require('fs').copyFileSync('bridge/target/release/wezterm-bridge.exe','bridge/wezterm-bridge.exe')\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.6.0"
+  }
+}
