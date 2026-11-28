@@ -1,0 +1,63 @@
+// Verificación rápida sin VS Code: config, JS compilado y sintaxis del webview.
+import Module from "node:module";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const root = path.resolve(import.meta.dirname, "..");
+const fail = (msg) => { console.error("SMOKE FAIL:", msg); process.exit(1); };
+
+for (const f of ["out/extension.js", "out/webview.js", "out/config.js", "bridge/wezterm-bridge.exe", "wasm-pkg/wezterm_wasm_bg.wasm"]) {
+  if (!fs.existsSync(path.join(root, f))) fail(`falta ${f}`);
+}
+
+const { readWezTermConfig } = await import(pathToFileURL(path.join(root, "out/config.js")).href);
+const theme = readWezTermConfig();
+if (theme.ansi.length !== 16 || !/^#[0-9a-f]{6}$/i.test(theme.background)) fail("paleta inválida en config.ts");
+
+let panel;
+const mockVscode = {
+  ViewColumn: { Active: 1 },
+  Uri: { file: (p) => ({ fsPath: p, toString: () => p }) },
+  ThemeIcon: class {},
+  env: { clipboard: { writeText: async () => {}, readText: async () => "" }, openExternal: async () => {} },
+  window: {
+    workspaceFolders: [],
+    createWebviewPanel: () => {
+      panel = {
+        title: "",
+        webview: {
+          html: "", cspSource: "vscode-resource:",
+          asWebviewUri: (u) => ({ toString: () => "http://localhost/" + path.basename(u.fsPath) }),
+          postMessage: () => {}, onDidReceiveMessage: () => {},
+        },
+        onDidDispose: () => {},
+      };
+      return panel;
+    },
+  },
+};
+const origLoad = Module._load;
+Module._load = function (request) {
+  if (request === "vscode") return mockVscode;
+  return origLoad.apply(this, arguments);
+};
+const { openCanvas } = await import(pathToFileURL(path.join(root, "out/webview.js")).href);
+openCanvas({ extensionPath: root }, path.join(root, "bridge", "wezterm-bridge.exe"), "x", 30, theme);
+
+const html = panel.webview.html;
+for (const needle of ["const THEME = ", "searchbar", "clipboardRead", "modifierBits", "OSC 52", "wezterm_wasm.js"]) {
+  if (!html.includes(needle)) fail(`HTML sin "${needle}"`);
+}
+const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];
+if (!script) fail("sin script en el webview");
+const tmp = path.join(os.tmpdir(), `mywezz-webview-${process.pid}.js`);
+fs.writeFileSync(tmp, script, "utf8");
+const check = spawnSync(process.execPath, ["--check", tmp], { encoding: "utf8" });
+fs.unlinkSync(tmp);
+if (check.status !== 0) fail("sintaxis del webview: " + check.stderr);
+
+console.log(JSON.stringify({ ok: true, theme: theme.fontFamily, htmlBytes: html.length }));
+process.exit(0);

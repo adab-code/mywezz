@@ -146,8 +146,16 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane) {
                 break;
             case "copy":
                 if (typeof msg.text === "string") {
-                    vscode.env.clipboard.writeText(msg.text);
+                    void vscode.env.clipboard.writeText(msg.text);
                 }
+                break;
+            case "title":
+                if (typeof msg.title === "string") {
+                    panel.title = msg.title.trim().slice(0, 200) || "WezTerm (Canvas)";
+                }
+                break;
+            case "clipboardRead":
+                void vscode.env.clipboard.readText().then((text) => post({ t: "clipboardData", text }));
                 break;
         }
     });
@@ -175,11 +183,15 @@ function getHtml(wasmJs, cspSource, theme) {
   canvas { display: block; width: 100%; height: 100%; cursor: text; }
   #focus { position: absolute; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; border: 0; }
   #status { position: absolute; top: 0; right: 8px; font: 10px sans-serif; color: #6c7086; opacity: .75; pointer-events: none; }
+  #searchbar { display: none; position: absolute; top: 4px; left: 8px; align-items: center; gap: 6px; background: ${theme.background}; border: 1px solid ${theme.selectionBg}; border-radius: 3px; padding: 3px 6px; font: 12px sans-serif; color: ${theme.foreground}; z-index: 2; }
+  #searchbar input { background: transparent; border: 0; outline: 0; color: ${theme.foreground}; font: 12px sans-serif; width: 260px; }
+  #searchCount { opacity: .7; white-space: nowrap; }
 </style>
 </head>
 <body>
 <canvas id="screen"></canvas>
 <div id="status">cargando núcleo WezTerm…</div>
+<div id="searchbar"><input id="searchInput" type="text" autocomplete="off" spellcheck="false" placeholder="Buscar en scrollback (F3)"><span id="searchCount"></span></div>
 <input id="focus" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
@@ -223,12 +235,27 @@ const decModes = new Set();
 let bracketedPaste = false;
 let mouseSgr = false, mouseReport = false, mouseMotion = false, mouseAny = false;
 let lastMouseKey = '';
+let searchQuery = '', searchMatches = [], searchIndex = 0;
+let bellUntil = 0;
 function syncModes() {
   bracketedPaste = decModes.has('?2004');
   mouseSgr = decModes.has('?1006');
   mouseReport = ['?1000', '?1002', '?1003', '?1015', '?1006'].some(m => decModes.has(m));
   mouseMotion = decModes.has('?1002') || decModes.has('?1003');
   mouseAny = decModes.has('?1003');
+}
+function flashBell() {
+  bellUntil = Date.now() + 140;
+  if (statusEl) statusEl.textContent = 'campana';
+  setTimeout(() => {
+    if (Date.now() >= bellUntil && statusEl) {
+      statusEl.textContent = wasm ? 'WezTerm core (WASM)' : 'renderer compatible';
+    }
+    draw();
+  }, 180);
+}
+function modifierBits(e) {
+  return 1 + (e.shiftKey ? 1 : 0) + (e.altKey ? 2 : 0) + (e.ctrlKey ? 4 : 0);
 }
 function sendMouse(code, x, y, motion, e, release) {
   if (!mouseSgr) return; // SGR 1006: único formato que implementamos
@@ -351,6 +378,7 @@ function parse(data, allowCommit) {
   let i = 0;
   while (i < data.length) {
     const c = data[i];
+    if (c === '\\x07') { flashBell(); i++; continue; }
     if (c === '\\x1b') {
       const n = data[i + 1];
       if (n === '[') {
@@ -423,6 +451,10 @@ function handleOSC(osc) {
   // OSC 52 — el programa pide copiar al portapapeles.
   if (osc.startsWith('52;')) {
     const parts = osc.split(';');
+    if (parts[2] === '?') {
+      vscode.postMessage({ t: 'clipboardRead' });
+      return;
+    }
     if ((parts[1] === 'c' || parts[1] === 's0') && parts.length > 2) {
       try {
         const bin = atob(parts.slice(2).join(';'));
@@ -432,7 +464,13 @@ function handleOSC(osc) {
     }
     return;
   }
-  // OSC 0/2 — title; ignore. OSC 1337 image — ignore gracefully.
+  // OSC 0/1/2 — título de la pestaña (1 es el título del icono).
+  if (/^(0|1|2);/.test(osc)) {
+    vscode.postMessage({ t: 'title', title: osc.slice(2).slice(0, 200) });
+    return;
+  }
+  // OSC 777 — campana de iTerm2/WezTerm. OSC 1337 (imágenes) se ignora.
+  if (osc.startsWith('777;')) { flashBell(); return; }
 }
 function handleCSI(seq, cmd) {
   const p = seq.split(';').map(s => s === '' ? 0 : parseInt(s, 10));
@@ -564,6 +602,55 @@ function selectedText() {
   return out;
 }
 
+const searchbar = document.getElementById('searchbar');
+const searchInput = document.getElementById('searchInput');
+const searchCount = document.getElementById('searchCount');
+
+function runSearch(q) {
+  searchQuery = q;
+  searchMatches = [];
+  if (!q) { searchCount.textContent = ''; draw(); return; }
+  const needle = q.toLowerCase();
+  const total = scrollback.length + cells.length;
+  for (let y = 0; y < total; y++) {
+    const row = y < scrollback.length ? scrollback[y] : cells[y - scrollback.length];
+    if (!row) continue;
+    const text = row.map(c => (c && c.ch) || ' ').join('').toLowerCase();
+    let from = 0;
+    for (;;) {
+      const at = text.indexOf(needle, from);
+      if (at < 0) break;
+      searchMatches.push({ row: y, x: at, len: needle.length });
+      from = at + Math.max(1, needle.length);
+    }
+  }
+  searchIndex = 0;
+  gotoMatch();
+}
+function gotoMatch() {
+  if (!searchMatches.length) { searchCount.textContent = '0/0'; draw(); return; }
+  const m = searchMatches[searchIndex];
+  const total = scrollback.length + cells.length;
+  const maxOffset = Math.max(0, total - rows);
+  viewOffset = Math.max(0, Math.min(maxOffset, total - rows - m.row + Math.floor(rows / 2)));
+  searchCount.textContent = (searchIndex + 1) + '/' + searchMatches.length;
+  draw();
+}
+function closeSearch() {
+  searchbar.style.display = 'none';
+  searchQuery = ''; searchMatches = []; searchIndex = 0;
+  searchCount.textContent = '';
+  input.focus(); draw();
+}
+searchInput.addEventListener('input', () => runSearch(searchInput.value));
+searchInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { closeSearch(); e.preventDefault(); return; }
+  if (e.key === 'Enter' && searchMatches.length) {
+    searchIndex = (searchIndex + (e.shiftKey ? -1 : 1) + searchMatches.length) % searchMatches.length;
+    gotoMatch(); e.preventDefault();
+  }
+});
+
 function draw() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   ctx.fillStyle = BG; ctx.fillRect(0, 0, w, h);
@@ -609,6 +696,21 @@ function draw() {
     ctx.fillStyle = '#f9e2af';
     ctx.font = '11px ' + FONT_FAMILY;
     ctx.fillText('scrollback: -' + viewOffset + '  (scroll down / Esc to return)', 8, h - 18);
+  }
+  if (searchMatches.length) {
+    const total = scrollback.length + cells.length;
+    for (let k = 0; k < searchMatches.length; k++) {
+      const m = searchMatches[k];
+      const y = m.row - (total - rows - viewOffset);
+      if (y < 0 || y >= rows) continue;
+      ctx.strokeStyle = k === searchIndex ? '#f38ba8' : '#f9e2af';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(m.x * charW + 0.5, y * charH + 0.5, m.len * charW - 1, charH - 1);
+    }
+  }
+  if (bellUntil > Date.now()) {
+    ctx.strokeStyle = '#f38ba8'; ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, w - 2, h - 2);
   }
 }
 
@@ -694,27 +796,66 @@ input.addEventListener('paste', (e) => {
   }
 });
 input.addEventListener('keydown', (e) => {
-  let data = '';
-  if (e.key === 'Enter') data = '\\r';
-  else if (e.key === 'Backspace') data = '\\x7f';
-  else if (e.key === 'Tab') data = '\\t';
-  else if (e.key === 'Escape') data = '\\x1b';
-  else if (e.key === 'ArrowUp') data = '\\x1b[A';
-  else if (e.key === 'ArrowDown') data = '\\x1b[B';
-  else if (e.key === 'ArrowRight') data = '\\x1b[C';
-  else if (e.key === 'ArrowLeft') data = '\\x1b[D';
-  else if (e.key === 'Home') data = '\\x1b[H';
-  else if (e.key === 'End') data = '\\x1b[F';
-  else if (e.key === 'PageUp') data = '\\x1b[5~';
-  else if (e.key === 'PageDown') data = '\\x1b[6~';
-  else if (e.ctrlKey && e.key.length === 1 && e.key.match(/[a-z]/i)) {
-    if (e.key.toLowerCase() === 'c' && (selStart || selEnd)) {
-      const text = selectedText();
-      vscode.postMessage({ t: 'copy', text });
-      selStart = null; selEnd = null; draw(); e.preventDefault(); return;
+  if (e.isComposing) return;
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'f') {
+    searchbar.style.display = 'flex';
+    searchInput.focus(); searchInput.select();
+    e.preventDefault(); return;
+  }
+  if (e.key === 'F3') {
+    if (!searchMatches.length) return;
+    searchIndex = (searchIndex + (e.shiftKey ? -1 : 1) + searchMatches.length) % searchMatches.length;
+    gotoMatch(); e.preventDefault(); return;
+  }
+  if ((e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') || (e.ctrlKey && e.key === 'Insert')) {
+    if (selStart || selEnd) {
+      vscode.postMessage({ t: 'copy', text: selectedText() });
+      selStart = null; selEnd = null; draw();
     }
-    data = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64);
-  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) data = e.key;
+    e.preventDefault(); return;
+  }
+  if (e.metaKey) return;
+
+  let data = '';
+  const mod = modifierBits(e);
+  const csi = (body, final) => '\\x1b[' + body + final;
+  const numbered = (n) => '\\x1b[' + n + ';' + mod + '~';
+
+  if (e.key === 'Escape') {
+    if (viewOffset > 0) { viewOffset = 0; draw(); e.preventDefault(); input.value = ''; return; }
+    if (selStart || selEnd) { selStart = null; selEnd = null; draw(); e.preventDefault(); return; }
+    data = '\\x1b';
+  }
+  else if (e.key === 'Enter') data = e.altKey ? '\\x1b\\r' : '\\r';
+  else if (e.key === 'Backspace') data = e.altKey ? '\\x1b\\x7f' : '\\x7f';
+  else if (e.key === 'Tab') data = e.shiftKey ? '\\x1b[Z' : '\\t';
+  else if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+    const f = Number(e.key.slice(1));
+    const first = ['OP', 'OQ', 'OR', 'OS'];
+    data = f <= 4 ? '\\x1b' + first[f - 1]
+      : numbered(f === 5 ? 15 : f === 6 ? 17 : f === 7 ? 18 : f === 8 ? 19
+        : f === 9 ? 20 : f === 10 ? 21 : f === 11 ? 23 : 24);
+  }
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+    const f = { ArrowUp: 'A', ArrowDown: 'B', ArrowRight: 'C', ArrowLeft: 'D' }[e.key];
+    data = mod === 1 ? '\\x1b[' + f : csi('1;' + mod, f);
+  }
+  else if (e.key === 'Home') data = mod === 1 ? '\\x1b[H' : csi('1;' + mod, 'H');
+  else if (e.key === 'End') data = mod === 1 ? '\\x1b[F' : csi('1;' + mod, 'F');
+  else if (e.key === 'Insert') data = numbered(2);
+  else if (e.key === 'Delete') data = numbered(3);
+  else if (e.key === 'PageUp') data = mod === 1 ? '\\x1b[5~' : numbered(5);
+  else if (e.key === 'PageDown') data = mod === 1 ? '\\x1b[6~' : numbered(6);
+  else if (e.ctrlKey && e.key.length === 1) {
+    const k = e.key;
+    if (k === ' ') data = '\\x00';
+    else if (/[a-z]/i.test(k)) data = String.fromCharCode(k.toUpperCase().charCodeAt(0) - 64);
+    else data = k;
+    if (e.altKey) data = '\\x1b' + data;
+  }
+  else if (e.altKey && e.key.length === 1) data = '\\x1b' + e.key;
+  else if (e.key.length === 1 && !e.ctrlKey) data = e.key;
+
   if (data) {
     viewOffset = 0;
     vscode.postMessage({ t: 'input', data });
@@ -728,6 +869,13 @@ window.addEventListener('message', (e) => {
     decModes.clear(); syncModes();
     // El scrollback se pide al mux; el core WASM solo guarda la pantalla viva.
     vscode.postMessage({ t: 'scrollback', from: -MAX_SCROLLBACK, to: -1 });
+  }
+  else if (msg.t === 'clipboardData' && typeof msg.text === 'string') {
+    // Respuesta a OSC 52;c;? — el programa espera el portapapeles codificado.
+    const bytes = new TextEncoder().encode(msg.text);
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    vscode.postMessage({ t: 'input', data: '\\x1b]52;c;' + btoa(bin) + '\\x1b\\\\' });
   }
   else if (msg.t === 'write') {
     const data = msg.data.replace(/\\r?\\n$/, '');

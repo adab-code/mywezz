@@ -8,8 +8,10 @@ Dos formas de usar sesiones reales de WezTerm dentro de VS Code, sin ventana ext
 - `Ctrl+Alt+Shift+W` — enganchar al último pane (incluye el scrollback histórico)
 - Paleta: «WezTerm Pane: New» / «Attach»
 
-El pane vive en el mux real de WezTerm (Lee tu `wezterm.lua`, keybindings, persistencia).
-VS Code usa xterm.js para pintar el stream ANSI.
+El pane vive en el mux real de WezTerm: usa tu `wezterm.lua` para shell, entorno y persistencia.
+VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS Code).
+Los keybindings/leader de la GUI de WezTerm **no** se disparan desde la CLI; se envían
+secuencias de teclado directas al pane.
 
 ## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
 
@@ -26,9 +28,14 @@ Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
 - **Scrollback real del mux** con rueda del ratón (hasta 20 000 líneas, como tu config): se pide con `get-text --start-line/-end-line` al abrir el Canvas, porque el core WASM solo mantiene la pantalla viva
 - **Selección** con arrastre, doble clic para seleccionar línea y `Ctrl+C` para copiar
 - **Bracketed paste** (`ESC[200~…ESC[201~`) cuando el programa lo activa con `?2004h`
-- **OSC 52** (`ESC]52;c;<base64>ESC\\`) copia al portapapeles de VS Code
+- **OSC 52** bidireccional: `ESC]52;c;<base64>ESC\\` copia al portapapeles y `ESC]52;c;?ESC\\` lo lee
 - **Ratón SGR 1006**: clics, rueda y movimiento (`?1006h`, `?1002h`, `?1003h`) para vim/tmux/less
 - **Hipervínculos OSC 8** abribles con clic
+- **Teclado completo**: `Shift+Tab`, `Insert`, `Delete`, F1–F12, `Ctrl/Alt/Shift+flechas`,
+  `Ctrl+Home/End`, `Alt+letra`, `Ctrl+espacio`, `Ctrl+\\`, composición IME
+- **Título de pestaña** vía OSC 0/1/2 y **campana** visual con `BEL`/OSC 777
+- **Búsqueda en scrollback** con `Ctrl+Shift+F` (`F3` siguiente, `Shift+F3` anterior)
+- Copia de selección con `Ctrl+Shift+C` / `Ctrl+Insert`; `Ctrl+C` siempre llega al programa
 
 ## Núcleo real de WezTerm en el Canvas
 
@@ -71,6 +78,16 @@ cd "$env:USERPROFILE\.vscode\extensions\local.wezterm-pane-0.1.0"
 npm run compile
 npm run build:bridge
 ```
+
+Verificación rápida (compila y valida la sintaxis del HTML del webview):
+
+```powershell
+npm test
+```
+
+> No recompiles el bridge en Windows si no es necesario: Smart App Control
+> bloquea los ejecutables recién compilados. La lógica nueva se hace desde
+> Node con `wezterm.exe cli`.
 
 Para regenerar el núcleo WASM (requiere Docker):
 
