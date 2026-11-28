@@ -14,7 +14,8 @@
     "onCommand:weztermPane.new",
     "onCommand:weztermPane.attach",
     "onCommand:weztermPane.rebuildBridge",
-    "onCommand:weztermPane.canvas"
+    "onCommand:weztermPane.canvas",
+    "onCommand:weztermPane.canvasAttach"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -22,12 +23,14 @@
       { "command": "weztermPane.new", "title": "WezTerm Pane: New" },
       { "command": "weztermPane.attach", "title": "WezTerm Pane: Attach to last pane" },
       { "command": "weztermPane.rebuildBridge", "title": "WezTerm Pane: Rebuild bridge binary" },
-      { "command": "weztermPane.canvas", "title": "WezTerm Pane: Open Canvas (renderer propio)" }
+      { "command": "weztermPane.canvas", "title": "WezTerm Pane: Open Canvas (renderer propio)" },
+      { "command": "weztermPane.canvasAttach", "title": "WezTerm Pane: Attach Canvas to pane" }
     ],
     "keybindings": [
       { "command": "weztermPane.new", "key": "ctrl+alt+w" },
       { "command": "weztermPane.attach", "key": "ctrl+alt+shift+w" },
-      { "command": "weztermPane.canvas", "key": "ctrl+alt+c" }
+      { "command": "weztermPane.canvas", "key": "ctrl+alt+c" },
+      { "command": "weztermPane.canvasAttach", "key": "ctrl+alt+shift+c" }
     ],
     "configuration": {
       "title": "WezTerm Pane",

@@ -40,6 +40,7 @@ const child_process_1 = require("child_process");
 const path = __importStar(require("path"));
 const fs = __importStar(require("fs"));
 const webview_1 = require("./webview");
+const config_1 = require("./config");
 let lastPane;
 let outputChannel;
 class WezTermPty {
@@ -54,6 +55,9 @@ class WezTermPty {
     dimensions;
     readBuffer = "";
     disposed = false;
+    scrollbackDone = false;
+    pendingWrite;
+    scrollbackTimeout;
     onDidWrite = this.writeEmitter.event;
     onDidClose = this.closeEmitter.event;
     constructor(bridge, wezterm, command, attachPane) {
@@ -103,6 +107,10 @@ class WezTermPty {
     }
     close() {
         this.disposed = true;
+        if (this.scrollbackTimeout) {
+            clearTimeout(this.scrollbackTimeout);
+            this.scrollbackTimeout = undefined;
+        }
         if (this.pane !== undefined) {
             this.send({ t: "kill", pane: this.pane });
         }
@@ -127,6 +135,28 @@ class WezTermPty {
     send(msg) {
         this.child?.stdin?.write(JSON.stringify(msg) + "\n");
     }
+    /** Una instantánea es un repintado completo: se borra la pantalla y se pinta.
+     *  El CRLF final se descarta para no desplazar la rejilla. */
+    emitSnapshot(data) {
+        const text = data
+            .replace(/\r?\n$/, "")
+            .split("\r\n")
+            .join("\n")
+            .replace(/\n/g, "\r\n");
+        this.writeEmitter.fire("\x1b[2J\x1b[H" + text);
+    }
+    flushPendingWrite() {
+        this.scrollbackDone = true;
+        if (this.scrollbackTimeout) {
+            clearTimeout(this.scrollbackTimeout);
+            this.scrollbackTimeout = undefined;
+        }
+        if (this.pendingWrite !== undefined) {
+            const data = this.pendingWrite;
+            this.pendingWrite = undefined;
+            this.emitSnapshot(data);
+        }
+    }
     onBridgeData(chunk) {
         this.readBuffer += chunk.toString("utf8");
         const lines = this.readBuffer.split("\n");
@@ -147,20 +177,27 @@ class WezTermPty {
                 case "ready":
                     this.pane = evt.pane;
                     lastPane = evt.pane;
+                    if (this.attachPane !== undefined && !this.scrollbackDone) {
+                        // Al enganchar, pintamos primero la historia y luego la pantalla.
+                        this.send({ t: "scrollback", pane: evt.pane, from: -20000, to: -1 });
+                        this.scrollbackTimeout = setTimeout(() => this.flushPendingWrite(), 3000);
+                    }
                     break;
-                case "write": {
-                    // get-text returns a full screen snapshot: clear, then paint.
-                    // El CRLF final desplazaría la rejilla una fila; se descarta.
-                    const text = evt.data
-                        .replace(/\r?\n$/, "")
-                        .split("\r\n")
-                        .join("\n")
-                        .replace(/\n/g, "\r\n");
-                    this.writeEmitter.fire("\x1b[2J\x1b[H" + text);
+                case "write":
+                    if (this.attachPane !== undefined && !this.scrollbackDone) {
+                        this.pendingWrite = evt.data;
+                        break;
+                    }
+                    this.emitSnapshot(evt.data);
                     break;
-                }
                 case "scrollback":
-                    // Solo lo usa el Canvas; el pseudoterminal no lo solicita.
+                    if (this.attachPane !== undefined && !this.scrollbackDone) {
+                        if (evt.data) {
+                            const history = evt.data.split("\r\n").join("\n").replace(/\n/g, "\r\n");
+                            this.writeEmitter.fire(history + "\r\n");
+                        }
+                        this.flushPendingWrite();
+                    }
                     break;
                 case "closed":
                     this.closeEmitter.fire(evt.code);
@@ -186,6 +223,59 @@ function bridgePath(ext) {
     }
     throw new Error("Falta bridge/wezterm-bridge.exe. Ejecuta el comando 'WezTerm Pane: Rebuild bridge'.");
 }
+/** `cli list`: WINID TABID PANEID WORKSPACE SIZE TITLE CWD. El título puede
+ *  contener espacios, así que se toma todo lo que queda antes del CWD.
+ *  Se usa spawn() con tuberías (no Command::output/spawnSync), que en Windows
+ *  puede colgarse con `wezterm.exe cli`. */
+function listPanes(wezterm) {
+    return new Promise((resolve) => {
+        const env = { ...process.env };
+        const sock = path.join(process.env.USERPROFILE ?? "", ".local", "share", "wezterm", "sock");
+        if (fs.existsSync(sock))
+            env.WEZTERM_UNIX_SOCKET = sock;
+        else
+            delete env.WEZTERM_UNIX_SOCKET;
+        const child = (0, child_process_1.spawn)(wezterm, ["cli", "--prefer-mux", "--no-auto-start", "list"], { env, stdio: ["ignore", "pipe", "pipe"] });
+        let stdout = "";
+        let done = false;
+        const finish = (panes) => {
+            if (done)
+                return;
+            done = true;
+            clearTimeout(timer);
+            if (child.exitCode === null)
+                child.kill();
+            resolve(panes);
+        };
+        const timer = setTimeout(() => finish([]), 10000);
+        child.stdout?.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+        child.stderr?.on("data", (chunk) => outputChannel.append(`[wezterm cli] ${chunk.toString()}`));
+        child.on("error", () => finish([]));
+        child.on("exit", () => {
+            const panes = stdout.split(/\r?\n/).slice(1).flatMap((line) => {
+                const parts = line.trim().split(/\s+/);
+                if (parts.length < 6)
+                    return [];
+                return [{
+                        pane: Number(parts[2]),
+                        size: parts[4],
+                        title: parts.slice(5, -1).join(" "),
+                        cwd: parts[parts.length - 1],
+                    }];
+            }).filter((p) => Number.isFinite(p.pane));
+            finish(panes);
+        });
+    });
+}
+function openCanvasPane(ext, attachPane) {
+    try {
+        const cfg = vscode.workspace.getConfiguration("weztermPane");
+        (0, webview_1.openCanvas)(ext, bridgePath(ext), cfg.get("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe", cfg.get("pollMs") ?? 30, (0, config_1.readWezTermConfig)(), attachPane);
+    }
+    catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+    }
+}
 function openPane(ext, command, attachPane) {
     try {
         const cfg = vscode.workspace.getConfiguration("weztermPane");
@@ -208,10 +298,27 @@ function activate(ext) {
         const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         openPane(ext, { cwd });
     }));
-    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.canvas", () => {
+    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.canvas", () => openCanvasPane(ext)));
+    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.canvasAttach", async () => {
         try {
             const cfg = vscode.workspace.getConfiguration("weztermPane");
-            (0, webview_1.openCanvas)(ext, bridgePath(ext), cfg.get("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe", cfg.get("pollMs") ?? 30);
+            const wezterm = cfg.get("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
+            const panes = await listPanes(wezterm);
+            if (!panes.length) {
+                vscode.window.showInformationMessage("No hay panes de WezTerm a los que enganchar.");
+                return;
+            }
+            const items = panes.map((p) => ({
+                label: `Pane #${p.pane}`,
+                description: `${p.title} · ${p.size}`,
+                detail: p.cwd,
+                pane: p.pane,
+            }));
+            const chosen = await vscode.window.showQuickPick(items, {
+                placeHolder: "Elige el pane de WezTerm para el Canvas",
+            });
+            if (chosen)
+                openCanvasPane(ext, chosen.pane);
         }
         catch (err) {
             vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));

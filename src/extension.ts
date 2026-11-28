@@ -3,6 +3,14 @@ import { ChildProcess, spawn } from "child_process";
 import * as path from "path";
 import * as fs from "fs";
 import { openCanvas } from "./webview";
+import { readWezTermConfig } from "./config";
+
+export interface PaneInfo {
+  pane: number;
+  title: string;
+  size: string;
+  cwd: string;
+}
 
 type BridgeEvent =
   | { t: "ready"; pane: number }
@@ -22,6 +30,9 @@ class WezTermPty implements vscode.Pseudoterminal {
   private dimensions: vscode.TerminalDimensions | undefined;
   private readBuffer = "";
   private disposed = false;
+  private scrollbackDone = false;
+  private pendingWrite: string | undefined;
+  private scrollbackTimeout: NodeJS.Timeout | undefined;
 
   onDidWrite = this.writeEmitter.event;
   onDidClose = this.closeEmitter.event;
@@ -78,6 +89,10 @@ class WezTermPty implements vscode.Pseudoterminal {
 
   close(): void {
     this.disposed = true;
+    if (this.scrollbackTimeout) {
+      clearTimeout(this.scrollbackTimeout);
+      this.scrollbackTimeout = undefined;
+    }
     if (this.pane !== undefined) {
       this.send({ t: "kill", pane: this.pane });
     }
@@ -105,6 +120,30 @@ class WezTermPty implements vscode.Pseudoterminal {
     this.child?.stdin?.write(JSON.stringify(msg) + "\n");
   }
 
+  /** Una instantánea es un repintado completo: se borra la pantalla y se pinta.
+   *  El CRLF final se descarta para no desplazar la rejilla. */
+  private emitSnapshot(data: string): void {
+    const text = data
+      .replace(/\r?\n$/, "")
+      .split("\r\n")
+      .join("\n")
+      .replace(/\n/g, "\r\n");
+    this.writeEmitter.fire("\x1b[2J\x1b[H" + text);
+  }
+
+  private flushPendingWrite(): void {
+    this.scrollbackDone = true;
+    if (this.scrollbackTimeout) {
+      clearTimeout(this.scrollbackTimeout);
+      this.scrollbackTimeout = undefined;
+    }
+    if (this.pendingWrite !== undefined) {
+      const data = this.pendingWrite;
+      this.pendingWrite = undefined;
+      this.emitSnapshot(data);
+    }
+  }
+
   private onBridgeData(chunk: Buffer): void {
     this.readBuffer += chunk.toString("utf8");
     const lines = this.readBuffer.split("\n");
@@ -124,20 +163,27 @@ class WezTermPty implements vscode.Pseudoterminal {
         case "ready":
           this.pane = evt.pane;
           lastPane = evt.pane;
+          if (this.attachPane !== undefined && !this.scrollbackDone) {
+            // Al enganchar, pintamos primero la historia y luego la pantalla.
+            this.send({ t: "scrollback", pane: evt.pane, from: -20000, to: -1 });
+            this.scrollbackTimeout = setTimeout(() => this.flushPendingWrite(), 3000);
+          }
           break;
-        case "write": {
-          // get-text returns a full screen snapshot: clear, then paint.
-          // El CRLF final desplazaría la rejilla una fila; se descarta.
-          const text = evt.data
-            .replace(/\r?\n$/, "")
-            .split("\r\n")
-            .join("\n")
-            .replace(/\n/g, "\r\n");
-          this.writeEmitter.fire("\x1b[2J\x1b[H" + text);
+        case "write":
+          if (this.attachPane !== undefined && !this.scrollbackDone) {
+            this.pendingWrite = evt.data;
+            break;
+          }
+          this.emitSnapshot(evt.data);
           break;
-        }
         case "scrollback":
-          // Solo lo usa el Canvas; el pseudoterminal no lo solicita.
+          if (this.attachPane !== undefined && !this.scrollbackDone) {
+            if (evt.data) {
+              const history = evt.data.split("\r\n").join("\n").replace(/\n/g, "\r\n");
+              this.writeEmitter.fire(history + "\r\n");
+            }
+            this.flushPendingWrite();
+          }
           break;
         case "closed":
           this.closeEmitter.fire(evt.code);
@@ -165,6 +211,76 @@ function bridgePath(ext: vscode.ExtensionContext): string {
   throw new Error(
     "Falta bridge/wezterm-bridge.exe. Ejecuta el comando 'WezTerm Pane: Rebuild bridge'."
   );
+}
+
+/** `cli list`: WINID TABID PANEID WORKSPACE SIZE TITLE CWD. El título puede
+ *  contener espacios, así que se toma todo lo que queda antes del CWD.
+ *  Se usa spawn() con tuberías (no Command::output/spawnSync), que en Windows
+ *  puede colgarse con `wezterm.exe cli`. */
+function listPanes(wezterm: string): Promise<PaneInfo[]> {
+  return new Promise((resolve) => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    const sock = path.join(
+      process.env.USERPROFILE ?? "", ".local", "share", "wezterm", "sock"
+    );
+    if (fs.existsSync(sock)) env.WEZTERM_UNIX_SOCKET = sock;
+    else delete env.WEZTERM_UNIX_SOCKET;
+
+    const child = spawn(
+      wezterm,
+      ["cli", "--prefer-mux", "--no-auto-start", "list"],
+      { env, stdio: ["ignore", "pipe", "pipe"] }
+    );
+    let stdout = "";
+    let done = false;
+    const finish = (panes: PaneInfo[]) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (child.exitCode === null) child.kill();
+      resolve(panes);
+    };
+    const timer = setTimeout(() => finish([]), 10000);
+    child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString("utf8"); });
+    child.stderr?.on("data", (chunk: Buffer) =>
+      outputChannel.append(`[wezterm cli] ${chunk.toString()}`)
+    );
+    child.on("error", () => finish([]));
+    child.on("exit", () => {
+      const panes = stdout.split(/\r?\n/).slice(1).flatMap((line) => {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 6) return [];
+        return [{
+          pane: Number(parts[2]),
+          size: parts[4],
+          title: parts.slice(5, -1).join(" "),
+          cwd: parts[parts.length - 1],
+        }];
+      }).filter((p) => Number.isFinite(p.pane));
+      finish(panes);
+    });
+  });
+}
+
+function openCanvasPane(
+  ext: vscode.ExtensionContext,
+  attachPane?: number
+): void {
+  try {
+    const cfg = vscode.workspace.getConfiguration("weztermPane");
+    openCanvas(
+      ext,
+      bridgePath(ext),
+      cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe",
+      cfg.get<number>("pollMs") ?? 30,
+      readWezTermConfig(),
+      attachPane
+    );
+  } catch (err) {
+    vscode.window.showErrorMessage(
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 }
 
 function openPane(
@@ -204,15 +320,28 @@ export function activate(ext: vscode.ExtensionContext): void {
     })
   );
   ext.subscriptions.push(
-    vscode.commands.registerCommand("weztermPane.canvas", () => {
+    vscode.commands.registerCommand("weztermPane.canvas", () => openCanvasPane(ext))
+  );
+  ext.subscriptions.push(
+    vscode.commands.registerCommand("weztermPane.canvasAttach", async () => {
       try {
         const cfg = vscode.workspace.getConfiguration("weztermPane");
-        openCanvas(
-          ext,
-          bridgePath(ext),
-          cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe",
-          cfg.get<number>("pollMs") ?? 30
-        );
+        const wezterm = cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
+        const panes = await listPanes(wezterm);
+        if (!panes.length) {
+          vscode.window.showInformationMessage("No hay panes de WezTerm a los que enganchar.");
+          return;
+        }
+        const items = panes.map((p) => ({
+          label: `Pane #${p.pane}`,
+          description: `${p.title} · ${p.size}`,
+          detail: p.cwd,
+          pane: p.pane,
+        }));
+        const chosen = await vscode.window.showQuickPick(items, {
+          placeHolder: "Elige el pane de WezTerm para el Canvas",
+        });
+        if (chosen) openCanvasPane(ext, chosen.pane);
       } catch (err) {
         vscode.window.showErrorMessage(
           err instanceof Error ? err.message : String(err)

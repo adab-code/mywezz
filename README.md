@@ -5,7 +5,7 @@ Dos formas de usar sesiones reales de WezTerm dentro de VS Code, sin ventana ext
 ## 1. Panel TERMINAL (`Pseudoterminal`)
 
 - `Ctrl+Alt+W` — nuevo pane de WezTerm en el panel TERMINAL
-- `Ctrl+Alt+Shift+W` — enganchar al último pane
+- `Ctrl+Alt+Shift+W` — enganchar al último pane (incluye el scrollback histórico)
 - Paleta: «WezTerm Pane: New» / «Attach»
 
 El pane vive en el mux real de WezTerm (Lee tu `wezterm.lua`, keybindings, persistencia).
@@ -13,18 +13,21 @@ VS Code usa xterm.js para pintar el stream ANSI.
 
 ## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
 
-- `Ctrl+Alt+C` — abre «WezTerm (Canvas)» como pestaña del editor
-- Paleta: «WezTerm Pane: Open Canvas»
+- `Ctrl+Alt+C` — abre «WezTerm (Canvas)» como pestaña del editor (nuevo pane)
+- `Ctrl+Alt+Shift+C` — engancha el Canvas a un pane existente (lista del mux)
+- Paleta: «WezTerm Pane: Open Canvas» / «Attach Canvas to pane»
 
 Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
 
-- **Colores Catppuccin Mocha** leídos de `~/.config/wezterm/wezterm.lua`
-- Fuente **JetBrainsMono Nerd Font** 11 px con Consolas como fallback
+- **Paleta, fuente, tamaño y scrollback leídos de `~/.config/wezterm/wezterm.lua`** (`src/config.ts`; si no se puede analizar se usa Catppuccin Mocha por defecto)
 - **Truecolor** (`38;2;r;g;b`), **256 colores** (`38;5;n`) y colores ANSI brillantes
 - Negrita, cursiva, subrayado, video inverso
 - Cursor configurable por DECSCUSR (`\x1b[q`): bloque, subrayado o barra, con parpadeo
 - **Scrollback real del mux** con rueda del ratón (hasta 20 000 líneas, como tu config): se pide con `get-text --start-line/-end-line` al abrir el Canvas, porque el core WASM solo mantiene la pantalla viva
 - **Selección** con arrastre, doble clic para seleccionar línea y `Ctrl+C` para copiar
+- **Bracketed paste** (`ESC[200~…ESC[201~`) cuando el programa lo activa con `?2004h`
+- **OSC 52** (`ESC]52;c;<base64>ESC\\`) copia al portapapeles de VS Code
+- **Ratón SGR 1006**: clics, rueda y movimiento (`?1006h`, `?1002h`, `?1003h`) para vim/tmux/less
 - **Hipervínculos OSC 8** abribles con clic
 
 ## Núcleo real de WezTerm en el Canvas

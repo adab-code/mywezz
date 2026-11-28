@@ -37,8 +37,8 @@ exports.openCanvas = openCanvas;
 const vscode = __importStar(require("vscode"));
 const child_process_1 = require("child_process");
 const path = __importStar(require("path"));
-function openCanvas(context, bridge, wezterm, pollMs) {
-    const panel = vscode.window.createWebviewPanel("weztermCanvas", "WezTerm (Canvas)", vscode.ViewColumn.Active, {
+function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane) {
+    const panel = vscode.window.createWebviewPanel("weztermCanvas", attachPane !== undefined ? `WezTerm #${attachPane} (Canvas)` : "WezTerm (Canvas)", vscode.ViewColumn.Active, {
         enableScripts: true,
         retainContextWhenHidden: true,
         localResourceRoots: [
@@ -92,12 +92,27 @@ function openCanvas(context, bridge, wezterm, pollMs) {
     panel.webview.onDidReceiveMessage((msg) => {
         switch (msg.t) {
             case "start":
-                child?.stdin?.write(JSON.stringify({
-                    t: "spawn",
-                    cols: msg.cols,
-                    rows: msg.rows,
-                    cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-                }) + "\n");
+                if (attachPane !== undefined) {
+                    child?.stdin?.write(JSON.stringify({
+                        t: "attach",
+                        pane: attachPane,
+                        cols: msg.cols,
+                        rows: msg.rows,
+                    }) + "\n");
+                }
+                else {
+                    child?.stdin?.write(JSON.stringify({
+                        t: "spawn",
+                        cols: msg.cols,
+                        rows: msg.rows,
+                        cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+                    }) + "\n");
+                }
+                break;
+            case "clipboard":
+                if (typeof msg.text === "string") {
+                    void vscode.env.clipboard.writeText(msg.text);
+                }
                 break;
             case "input":
                 if (pane !== undefined) {
@@ -143,10 +158,12 @@ function openCanvas(context, bridge, wezterm, pollMs) {
         child?.kill();
     });
     const wasmJs = panel.webview.asWebviewUri(vscode.Uri.file(path.join(context.extensionPath, "wasm-pkg", "wezterm_wasm.js"))).toString();
-    panel.webview.html = getHtml(wasmJs, panel.webview.cspSource);
+    panel.webview.html = getHtml(wasmJs, panel.webview.cspSource, theme);
 }
-function getHtml(wasmJs, cspSource) {
+function getHtml(wasmJs, cspSource, theme) {
     const nonce = Math.random().toString(36).slice(2);
+    // Evita que un valor de la config pueda cerrar la etiqueta <script>.
+    const themeJson = JSON.stringify(theme).replace(/</g, "\\u003c");
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -154,7 +171,7 @@ function getHtml(wasmJs, cspSource) {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src ${cspSource} 'nonce-${nonce}' 'wasm-unsafe-eval'; connect-src ${cspSource} data:;">
 <title>WezTerm Canvas</title>
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1e1e2e; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: ${theme.background}; }
   canvas { display: block; width: 100%; height: 100%; cursor: text; }
   #focus { position: absolute; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; border: 0; }
   #status { position: absolute; top: 0; right: 8px; font: 10px sans-serif; color: #6c7086; opacity: .75; pointer-events: none; }
@@ -182,16 +199,15 @@ import(WASM_JS).then(async m => {
   if (statusEl) statusEl.textContent = 'renderer compatible';
 });
 
-// ── Catppuccin Mocha (from ~/.config/wezterm/wezterm.lua) ──
-const COLORS = [
-  '#45475a', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#f5c2e7', '#94e2d5', '#bac2de',
-  '#585b70', '#f38ba8', '#a6e3a1', '#f9e2af', '#89b4fa', '#f5c2e7', '#94e2d5', '#a6adc8'
-];
-const BG = '#1e1e2e', FG = '#cdd6f4', CURSOR_BG = '#f5e0dc', CURSOR_FG = '#1e1e2e';
-const SEL_BG = 'rgba(88,91,112,0.55)';
-const FONT_FAMILY = '"JetBrainsMono Nerd Font", "JetBrains Mono", Consolas, "Courier New", monospace';
-const FONT_SIZE = 11, LINE_HEIGHT = 1.05;
-const MAX_SCROLLBACK = 20000;
+// ── Colores y fuente leídos de ~/.config/wezterm/wezterm.lua ──
+const THEME = ${themeJson};
+const COLORS = THEME.ansi;
+const BG = THEME.background, FG = THEME.foreground;
+const CURSOR_BG = THEME.cursorBg, CURSOR_FG = THEME.cursorFg;
+const SEL_BG = THEME.selectionBg + 'aa';
+const FONT_FAMILY = '"' + THEME.fontFamily + '", "JetBrains Mono", Consolas, "Courier New", monospace';
+const FONT_SIZE = THEME.fontSize, LINE_HEIGHT = THEME.lineHeight;
+const MAX_SCROLLBACK = THEME.scrollbackLines;
 
 let cols = 80, rows = 24, charW = 8, charH = 14;
 let cells = [], cursorX = 0, cursorY = 0;
@@ -201,6 +217,28 @@ let viewOffset = 0;        // 0 = live; N = N lines scrolled up
 let attrs = { fg: null, bg: null, bold: false, italic: false, underline: false, reverse: false, link: null };
 const defaultAttrs = { ...attrs };
 let palette256 = null;
+
+// Modos DEC que el programa dentro del pane activa (SEC/DECSET).
+const decModes = new Set();
+let bracketedPaste = false;
+let mouseSgr = false, mouseReport = false, mouseMotion = false, mouseAny = false;
+let lastMouseKey = '';
+function syncModes() {
+  bracketedPaste = decModes.has('?2004');
+  mouseSgr = decModes.has('?1006');
+  mouseReport = ['?1000', '?1002', '?1003', '?1015', '?1006'].some(m => decModes.has(m));
+  mouseMotion = decModes.has('?1002') || decModes.has('?1003');
+  mouseAny = decModes.has('?1003');
+}
+function sendMouse(code, x, y, motion, e, release) {
+  if (!mouseSgr) return; // SGR 1006: único formato que implementamos
+  let mod = 0;
+  if (e.shiftKey) mod += 4;
+  if (e.altKey) mod += 8;
+  if (e.ctrlKey) mod += 16;
+  const b = code + mod + (motion ? 32 : 0);
+  vscode.postMessage({ t: 'input', data: '\\x1b[<' + b + ';' + x + ';' + y + (release ? 'm' : 'M') });
+}
 
 function color256(n) {
   if (n < 16) return COLORS[n];
@@ -288,8 +326,8 @@ function commitRow(row) {
 // pedimos al bridge las líneas reales del scrollback del mux y las renderizamos
 // en una rejilla temporal para conservar colores y atributos.
 function applyScrollback(data) {
-  const text = data.replace(/\r?\n$/, '');
-  const lineCount = text.split('\n').length;
+  const text = data.replace(/\\r?\\n$/, '');
+  const lineCount = text.split('\\n').length;
   const saved = { rows, cells, cursorX, cursorY, viewOffset };
   rows = Math.max(1, lineCount);
   cells = [];
@@ -313,7 +351,7 @@ function parse(data, allowCommit) {
   let i = 0;
   while (i < data.length) {
     const c = data[i];
-    if (c === '\x1b') {
+    if (c === '\\x1b') {
       const n = data[i + 1];
       if (n === '[') {
         let j = i + 2, seq = '';
@@ -324,17 +362,17 @@ function parse(data, allowCommit) {
       if (n === ']') {
         let j = i + 2;
         let osc = '';
-        while (j < data.length && data[j] !== '\x07' && !(data[j] === '\x1b' && data[j + 1] === '\\')) {
+        while (j < data.length && data[j] !== '\\x07' && !(data[j] === '\\x1b' && data[j + 1] === '\\\\')) {
           osc += data[j]; j++;
         }
         handleOSC(osc);
-        i = (data[j] === '\x07') ? j + 1 : Math.min(j + 2, data.length);
+        i = (data[j] === '\\x07') ? j + 1 : Math.min(j + 2, data.length);
         continue;
       }
       i += 2; continue;
     }
-    if (c === '\r') { cursorX = 0; i++; continue; }
-    if (c === '\n') {
+    if (c === '\\r') { cursorX = 0; i++; continue; }
+    if (c === '\\n') {
       cursorY++;
       if (cursorY >= rows) {
         if (allowCommit && viewOffset === 0) commitRow(cells.shift());
@@ -343,8 +381,8 @@ function parse(data, allowCommit) {
       }
       i++; continue;
     }
-    if (c === '\b') { if (cursorX > 0) cursorX--; i++; continue; }
-    if (c === '\t') { cursorX = Math.min(cols - 1, (Math.floor(cursorX / 8) + 1) * 8); i++; continue; }
+    if (c === '\\b') { if (cursorX > 0) cursorX--; i++; continue; }
+    if (c === '\\t') { cursorX = Math.min(cols - 1, (Math.floor(cursorX / 8) + 1) * 8); i++; continue; }
 
     let code = c.charCodeAt(0), len = 1;
     if (code >= 0xF0) { len = 4; code = (code & 0x07) << 18; }
@@ -375,11 +413,23 @@ function parse(data, allowCommit) {
 }
 
 function handleOSC(osc) {
-  // OSC 8 hyperlinks: 8;;url\x1b\\text\x1b]8;;\x1b\\
+  // OSC 8 hyperlinks: 8;;url\\x1b\\\\text\\x1b]8;;\\x1b\\\\
   if (osc.startsWith('8;')) {
     const parts = osc.split(';');
     const url = parts.slice(2).join(';');
     attrs.link = url ? url : null;
+    return;
+  }
+  // OSC 52 — el programa pide copiar al portapapeles.
+  if (osc.startsWith('52;')) {
+    const parts = osc.split(';');
+    if ((parts[1] === 'c' || parts[1] === 's0') && parts.length > 2) {
+      try {
+        const bin = atob(parts.slice(2).join(';'));
+        const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+        vscode.postMessage({ t: 'clipboard', text: new TextDecoder().decode(bytes) });
+      } catch { /* base64 inválido: se ignora */ }
+    }
     return;
   }
   // OSC 0/2 — title; ignore. OSC 1337 image — ignore gracefully.
@@ -454,7 +504,14 @@ function handleCSI(seq, cmd) {
       cursorBlink = (s === 0 || s === 1 || s === 3 || s === 5);
       break;
     }
-    case 'h': case 'l': break;
+    case 'h': case 'l': {
+      for (const m of seq.split(';')) {
+        if (!m.startsWith('?')) continue;
+        if (cmd === 'h') decModes.add(m); else decModes.delete(m);
+      }
+      syncModes();
+      break;
+    }
     case 'r': break;
   }
 }
@@ -502,7 +559,7 @@ function selectedText() {
     const y = Math.floor(k / cols), x = k % cols;
     const row = visibleRow(y);
     out += (row && row[x] && row[x].ch) || ' ';
-    if (x === cols - 1) out += '\n';
+    if (x === cols - 1) out += '\\n';
   }
   return out;
 }
@@ -565,25 +622,55 @@ window.addEventListener('resize', () => { measure(); draw(); });
 new ResizeObserver(() => { measure(); draw(); }).observe(canvas);
 
 canvas.addEventListener('wheel', (e) => {
+  const p = cellFromPoint(e);
+  if (mouseReport && !e.shiftKey) {
+    sendMouse(e.deltaY < 0 ? 64 : 65, p.x + 1, p.y + 1, false, e, false);
+    e.preventDefault();
+    return;
+  }
   const max = Math.max(0, scrollback.length);
   viewOffset = Math.min(max, Math.max(0, viewOffset + (e.deltaY < 0 ? 3 : -3)));
   e.preventDefault(); draw();
 }, { passive: false });
 
 canvas.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
   const p = cellFromPoint(e);
+  if (mouseReport && !e.shiftKey) {
+    sendMouse(e.button, p.x + 1, p.y + 1, false, e, false);
+    e.preventDefault();
+    return;
+  }
+  if (e.button !== 0) return;
   selStart = p; selEnd = p; dragging = true; draw();
 });
 canvas.addEventListener('mousemove', (e) => {
-  if (dragging) { selEnd = cellFromPoint(e); draw(); }
   const p = cellFromPoint(e);
+  if (mouseReport && !e.shiftKey) {
+    const held = (e.buttons & 1) ? 0 : (e.buttons & 2) ? 1 : (e.buttons & 4) ? 2 : undefined;
+    if ((held !== undefined && mouseMotion) || (held === undefined && mouseAny)) {
+      const key = p.x + ',' + p.y + ',' + (held === undefined ? 'n' : held);
+      if (key !== lastMouseKey) {
+        lastMouseKey = key;
+        sendMouse(held ?? 0, p.x + 1, p.y + 1, true, e, false);
+      }
+    }
+  }
+  if (dragging) { selEnd = p; draw(); }
   const row = visibleRow(p.y);
   const cell = row && row[p.x];
-  canvas.style.cursor = (cell && cell.link) ? 'pointer' : 'text';
+  canvas.style.cursor = (cell && cell.link && !mouseReport) ? 'pointer' : 'text';
+});
+canvas.addEventListener('mouseup', (e) => {
+  if (mouseReport && !e.shiftKey) {
+    const p = cellFromPoint(e);
+    sendMouse(e.button, p.x + 1, p.y + 1, false, e, true);
+  }
+  lastMouseKey = '';
 });
 window.addEventListener('mouseup', () => { dragging = false; });
 canvas.addEventListener('click', (e) => {
+  if (mouseReport && !e.shiftKey) return;
   const p = cellFromPoint(e);
   const row = visibleRow(p.y);
   const cell = row && row[p.x];
@@ -602,23 +689,24 @@ input.addEventListener('paste', (e) => {
   input.value = '';
   if (text) {
     viewOffset = 0;
-    vscode.postMessage({ t: 'input', data: text });
+    const data = bracketedPaste ? '\\x1b[200~' + text + '\\x1b[201~' : text;
+    vscode.postMessage({ t: 'input', data });
   }
 });
 input.addEventListener('keydown', (e) => {
   let data = '';
-  if (e.key === 'Enter') data = '\r';
-  else if (e.key === 'Backspace') data = '\x7f';
-  else if (e.key === 'Tab') data = '\t';
-  else if (e.key === 'Escape') data = '\x1b';
-  else if (e.key === 'ArrowUp') data = '\x1b[A';
-  else if (e.key === 'ArrowDown') data = '\x1b[B';
-  else if (e.key === 'ArrowRight') data = '\x1b[C';
-  else if (e.key === 'ArrowLeft') data = '\x1b[D';
-  else if (e.key === 'Home') data = '\x1b[H';
-  else if (e.key === 'End') data = '\x1b[F';
-  else if (e.key === 'PageUp') data = '\x1b[5~';
-  else if (e.key === 'PageDown') data = '\x1b[6~';
+  if (e.key === 'Enter') data = '\\r';
+  else if (e.key === 'Backspace') data = '\\x7f';
+  else if (e.key === 'Tab') data = '\\t';
+  else if (e.key === 'Escape') data = '\\x1b';
+  else if (e.key === 'ArrowUp') data = '\\x1b[A';
+  else if (e.key === 'ArrowDown') data = '\\x1b[B';
+  else if (e.key === 'ArrowRight') data = '\\x1b[C';
+  else if (e.key === 'ArrowLeft') data = '\\x1b[D';
+  else if (e.key === 'Home') data = '\\x1b[H';
+  else if (e.key === 'End') data = '\\x1b[F';
+  else if (e.key === 'PageUp') data = '\\x1b[5~';
+  else if (e.key === 'PageDown') data = '\\x1b[6~';
   else if (e.ctrlKey && e.key.length === 1 && e.key.match(/[a-z]/i)) {
     if (e.key.toLowerCase() === 'c' && (selStart || selEnd)) {
       const text = selectedText();
@@ -637,11 +725,12 @@ input.addEventListener('keydown', (e) => {
 window.addEventListener('message', (e) => {
   const msg = e.data;
   if (msg.t === 'ready') {
+    decModes.clear(); syncModes();
     // El scrollback se pide al mux; el core WASM solo guarda la pantalla viva.
     vscode.postMessage({ t: 'scrollback', from: -MAX_SCROLLBACK, to: -1 });
   }
   else if (msg.t === 'write') {
-    const data = msg.data.replace(/\r?\n$/, '');
+    const data = msg.data.replace(/\\r?\\n$/, '');
     initGrid();
     attrs = { ...defaultAttrs };
     // El parser TS sigue aportando los OSC 8 (links); la historia la trae
