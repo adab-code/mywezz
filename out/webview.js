@@ -37,7 +37,7 @@ exports.openCanvas = openCanvas;
 const vscode = __importStar(require("vscode"));
 const child_process_1 = require("child_process");
 const path = __importStar(require("path"));
-function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane) {
+function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket) {
     const panel = vscode.window.createWebviewPanel("weztermCanvas", attachPane !== undefined ? `WezTerm #${attachPane} (Canvas)` : "WezTerm (Canvas)", vscode.ViewColumn.Active, {
         enableScripts: true,
         retainContextWhenHidden: true,
@@ -49,7 +49,10 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane) {
     const env = { ...process.env };
     env.WEZTERM_PANE_EXE = wezterm;
     env.WEZTERM_PANE_POLL_MS = String(pollMs);
-    delete env.WEZTERM_UNIX_SOCKET;
+    if (socket)
+        env.WEZTERM_UNIX_SOCKET = socket;
+    else
+        delete env.WEZTERM_UNIX_SOCKET;
     let child;
     let pane;
     let pendingScrollback;

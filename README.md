@@ -65,6 +65,16 @@ No se desactivó ninguna protección de Windows: la compilación se hace en Dock
 > `cols`/`rows` absolutos. El resize funciona en panes con hermanos (probado de
 > 40x24 a 60x24); un pane único no puede cambiar de tamaño desde la CLI.
 
+### Socket del mux (tras reiniciar)
+
+La extensión no se fía de que exista `~/.local/share/wezterm/sock`: comprueba
+con `cli list` qué socket responde, en este orden: el que funcionó antes, el que
+VS Code heredó del GUI, el socket por defecto y cualquier `gui-sock-<pid>`.
+Si ninguno responde, la CLI levanta el mux por defecto. Funciona tanto si VS Code
+se abrió desde WezTerm como desde el escritorio. Para diagnosticar la elección,
+define `WEZTERM_PANE_DEBUG=1` antes de abrir el panel (los mensajes van al log
+del host de extensiones).
+
 ## Ajustes
 
 - `weztermPane.weztermExe` — ruta a `wezterm.exe`

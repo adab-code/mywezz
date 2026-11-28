@@ -16,7 +16,8 @@ export function openCanvas(
   wezterm: string,
   pollMs: number,
   theme: WezTermTheme,
-  attachPane?: number
+  attachPane?: number,
+  socket?: string
 ): void {
   const panel = vscode.window.createWebviewPanel(
     "weztermCanvas",
@@ -35,7 +36,8 @@ export function openCanvas(
   const env = { ...process.env };
   env.WEZTERM_PANE_EXE = wezterm;
   env.WEZTERM_PANE_POLL_MS = String(pollMs);
-  delete env.WEZTERM_UNIX_SOCKET;
+  if (socket) env.WEZTERM_UNIX_SOCKET = socket;
+  else delete env.WEZTERM_UNIX_SOCKET;
 
   let child: ChildProcess | undefined;
   let pane: number | undefined;

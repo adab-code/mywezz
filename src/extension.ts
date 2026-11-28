@@ -4,6 +4,7 @@ import * as path from "path";
 import * as fs from "fs";
 import { openCanvas } from "./webview";
 import { readWezTermConfig } from "./config";
+import { resolveWezTermSocket } from "./socket";
 
 export interface PaneInfo {
   pane: number;
@@ -40,6 +41,7 @@ class WezTermPty implements vscode.Pseudoterminal {
   constructor(
     private bridge: string,
     private wezterm: string,
+    private socket: string,
     private command: { cwd?: string; shell?: string; args?: string[] } | undefined,
     private attachPane?: number
   ) {}
@@ -51,9 +53,9 @@ class WezTermPty implements vscode.Pseudoterminal {
     env.WEZTERM_PANE_POLL_MS = String(
       vscode.workspace.getConfiguration("weztermPane").get<number>("pollMs") ?? 30
     );
-    // El bridge calcula el socket del mux desde USERPROFILE; un valor ajeno
-    // heredado de VS Code le haría hablar con otra instancia.
-    delete env.WEZTERM_UNIX_SOCKET;
+    // Usamos el socket comprobado por resolveWezTermSocket; borrarlo obligaba
+    // al bridge a usar `sock`, que tras un reinicio puede estar huérfano.
+    env.WEZTERM_UNIX_SOCKET = this.socket;
 
     this.child = spawn(this.bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
     this.child.stdout?.on("data", (chunk: Buffer) => this.onBridgeData(chunk));
@@ -217,14 +219,10 @@ function bridgePath(ext: vscode.ExtensionContext): string {
  *  contener espacios, así que se toma todo lo que queda antes del CWD.
  *  Se usa spawn() con tuberías (no Command::output/spawnSync), que en Windows
  *  puede colgarse con `wezterm.exe cli`. */
-function listPanes(wezterm: string): Promise<PaneInfo[]> {
+function listPanes(wezterm: string, socket: string): Promise<PaneInfo[]> {
   return new Promise((resolve) => {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    const sock = path.join(
-      process.env.USERPROFILE ?? "", ".local", "share", "wezterm", "sock"
-    );
-    if (fs.existsSync(sock)) env.WEZTERM_UNIX_SOCKET = sock;
-    else delete env.WEZTERM_UNIX_SOCKET;
+    env.WEZTERM_UNIX_SOCKET = socket;
 
     const child = spawn(
       wezterm,
@@ -262,19 +260,23 @@ function listPanes(wezterm: string): Promise<PaneInfo[]> {
   });
 }
 
-function openCanvasPane(
+async function openCanvasPane(
   ext: vscode.ExtensionContext,
-  attachPane?: number
-): void {
+  attachPane?: number,
+  socket?: string
+): Promise<void> {
   try {
     const cfg = vscode.workspace.getConfiguration("weztermPane");
+    const wezterm =
+      cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
     openCanvas(
       ext,
       bridgePath(ext),
-      cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe",
+      wezterm,
       cfg.get<number>("pollMs") ?? 30,
       readWezTermConfig(),
-      attachPane
+      attachPane,
+      socket ?? (await resolveWezTermSocket(wezterm))
     );
   } catch (err) {
     vscode.window.showErrorMessage(
@@ -283,16 +285,19 @@ function openCanvasPane(
   }
 }
 
-function openPane(
+async function openPane(
   ext: vscode.ExtensionContext,
   command?: { cwd?: string; shell?: string; args?: string[] },
   attachPane?: number
-): void {
+): Promise<void> {
   try {
     const cfg = vscode.workspace.getConfiguration("weztermPane");
+    const wezterm =
+      cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
     const pty = new WezTermPty(
       bridgePath(ext),
-      cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe",
+      wezterm,
+      await resolveWezTermSocket(wezterm),
       command,
       attachPane
     );
@@ -314,9 +319,9 @@ export function activate(ext: vscode.ExtensionContext): void {
   ext.subscriptions.push(outputChannel);
 
   ext.subscriptions.push(
-    vscode.commands.registerCommand("weztermPane.new", () => {
+    vscode.commands.registerCommand("weztermPane.new", async () => {
       const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      openPane(ext, { cwd });
+      await openPane(ext, { cwd });
     })
   );
   ext.subscriptions.push(
@@ -327,7 +332,8 @@ export function activate(ext: vscode.ExtensionContext): void {
       try {
         const cfg = vscode.workspace.getConfiguration("weztermPane");
         const wezterm = cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
-        const panes = await listPanes(wezterm);
+        const socket = await resolveWezTermSocket(wezterm);
+        const panes = await listPanes(wezterm, socket);
         if (!panes.length) {
           vscode.window.showInformationMessage("No hay panes de WezTerm a los que enganchar.");
           return;
@@ -341,7 +347,7 @@ export function activate(ext: vscode.ExtensionContext): void {
         const chosen = await vscode.window.showQuickPick(items, {
           placeHolder: "Elige el pane de WezTerm para el Canvas",
         });
-        if (chosen) openCanvasPane(ext, chosen.pane);
+        if (chosen) await openCanvasPane(ext, chosen.pane, socket);
       } catch (err) {
         vscode.window.showErrorMessage(
           err instanceof Error ? err.message : String(err)
@@ -350,12 +356,12 @@ export function activate(ext: vscode.ExtensionContext): void {
     })
   );
   ext.subscriptions.push(
-    vscode.commands.registerCommand("weztermPane.attach", () => {
+    vscode.commands.registerCommand("weztermPane.attach", async () => {
       if (lastPane === undefined) {
         vscode.window.showInformationMessage("No hay ningún pane de WezTerm creado todavía.");
         return;
       }
-      openPane(ext, undefined, lastPane);
+      await openPane(ext, undefined, lastPane);
     })
   );
   ext.subscriptions.push(
