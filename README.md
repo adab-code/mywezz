@@ -41,14 +41,21 @@ Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
 
 El Canvas alimenta el crate **`wezterm-term`** compilado a WebAssembly
 (`wasm-pkg/`). Ese módulo procesa el stream ANSI con el parser y la máquina de
-estados reales de WezTerm y expone celdas, atributos y cursor; el `<canvas>`
-solo pinta ese resultado. La insignia superior derecha indica
-`WezTerm core (WASM)` cuando está activo y `renderer compatible` si se usa el
-fallback en TypeScript.
+estados reales de WezTerm y expone celdas, atributos y cursor. La insignia
+superior derecha indica `WezTerm core (WASM) · WebGL2` cuando está activo,
+`renderer compatible · WebGL2` con el parser TypeScript, o `Canvas 2D` si el
+webview no ofrece WebGL2.
 
-La **sesión** siempre es un pane auténtico del mux de WezTerm. El dibujo usa
-Canvas 2D (no el backend GPU de `wezterm-gui`, que exige una ventana nativa).
-No se desactivó ninguna protección de Windows: la compilación se hace en Docker.
+La **sesión** siempre es un pane auténtico del mux de WezTerm. El dibujo se
+hace en la **GPU con WebGL2**: un atlas de glifos e instancias de quads
+(`drawArraysInstanced`) pintan las celdas que entrega el core; Canvas 2D queda
+solo como fallback. Verificado en el webview de VS Code con `readPixels`: el
+píxel central devuelve `30,30,46,255` (= `#1e1e2e`, el fondo de la config).
+
+El backend GPU propio de `wezterm-gui` (shaders nativos OpenGL) **no** puede
+ejecutarse dentro de un webview sin una ventana nativa o un fork de VS Code;
+esto es lo más cercano que se puede lograr dentro del editor. No se desactivó
+ninguna protección de Windows: la compilación se hace en Docker.
 
 ## Bridge
 

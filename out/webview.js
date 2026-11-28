@@ -160,6 +160,9 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
             case "clipboardRead":
                 void vscode.env.clipboard.readText().then((text) => post({ t: "clipboardData", text }));
                 break;
+            case "renderer":
+                console.log(`[wezterm canvas] renderer=${String(msg.value)}`);
+                break;
         }
     });
     panel.onDidDispose(() => {
@@ -198,10 +201,185 @@ function getHtml(wasmJs, cspSource, theme) {
 <input id="focus" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
-const canvas = document.getElementById('screen');
-const ctx = canvas.getContext('2d', { alpha: false });
+
+// ── Renderer GPU (WebGL2): dibuja las celdas del core con un atlas ──
+const GL_VS = '#version 300 es\\n' +
+  'in vec2 a_corner; in vec4 a_pos; in vec4 a_uv; in vec4 a_fg; in vec4 a_bg; in float a_flags;' +
+  'uniform vec2 u_res; out vec2 v_uv; out vec4 v_fg; out vec4 v_bg; out float v_flags; out vec2 v_local;' +
+  'void main(){ vec2 p=a_pos.xy+a_corner*a_pos.zw; vec2 c=(p/u_res)*2.0-1.0;' +
+  ' gl_Position=vec4(c.x,-c.y,0.0,1.0); v_uv=mix(a_uv.xy,a_uv.zw,a_corner);' +
+  ' v_fg=a_fg; v_bg=a_bg; v_flags=a_flags; v_local=a_corner; }';
+const GL_FS = '#version 300 es\\n' +
+  'precision highp float; uniform sampler2D u_atlas;' +
+  'in vec2 v_uv; in vec4 v_fg; in vec4 v_bg; in float v_flags; in vec2 v_local; out vec4 outColor;' +
+  'void main(){ float a=texture(u_atlas,v_uv).a; vec4 c=mix(v_bg,vec4(v_fg.rgb,1.0),a);' +
+  ' int f=int(v_flags+0.5); if((f&1)!=0 && v_local.y>0.86) c=v_fg;' +
+  ' outColor=vec4(c.rgb,1.0); }';
+let glProg = null, glVao = null, glBuf = null, glTex = null, glLoc = null;
+const ATLAS_SIZE = 2048;
+let atlasCanvas = null, actx = null, atlasCols = 0, atlasNext = 1, atlasDirty = true;
+let glyphW = 16, glyphH = 20;
+const glyphCache = new Map(), colorCache = new Map();
+const PRELOAD = (function () {
+  let s = '';
+  for (let i = 32; i < 127; i++) s += String.fromCharCode(i);
+  const ranges = [[0x2500,0x2600],[0x25a0,0x2600],[0x2190,0x2200],[0x2800,0x2900],[0xe000,0xe0a0]];
+  for (const r of ranges) for (let i = r[0]; i < r[1]; i++) s += String.fromCharCode(i);
+  return s;
+})();
+
+function glShader(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    console.warn(gl.getShaderInfoLog(s)); gl.deleteShader(s); return null;
+  }
+  return s;
+}
+function initGLShaders() {
+  const vs = glShader(gl.VERTEX_SHADER, GL_VS), fs = glShader(gl.FRAGMENT_SHADER, GL_FS);
+  if (!vs || !fs) return false;
+  const p = gl.createProgram();
+  gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(p)); return false; }
+  glProg = p;
+  glVao = gl.createVertexArray(); gl.bindVertexArray(glVao);
+  const corners = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,0, 1,0, 0,1, 1,1]), gl.STATIC_DRAW);
+  const cl = gl.getAttribLocation(p, 'a_corner');
+  gl.enableVertexAttribArray(cl); gl.vertexAttribPointer(cl, 2, gl.FLOAT, false, 0, 0);
+  glBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
+  const stride = 17 * 4;
+  const attrs = [['a_pos',4,0],['a_uv',4,16],['a_fg',4,32],['a_bg',4,48],['a_flags',1,64]];
+  for (const a of attrs) {
+    const loc = gl.getAttribLocation(p, a[0]);
+    if (loc >= 0) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, a[1], gl.FLOAT, false, stride, a[2]); }
+  }
+  gl.bindVertexArray(null);
+  glTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, glTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  glLoc = { res: gl.getUniformLocation(p,'u_res'), atlas: gl.getUniformLocation(p,'u_atlas') };
+  gl.useProgram(p); gl.uniform1i(glLoc.atlas, 0);
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
+  return true;
+}
+function rgba(c) {
+  if (!c) return [1,1,1,1];
+  let v = colorCache.get(c); if (v) return v;
+  if (c.charAt(0) === '#') {
+    const h = c.slice(1), n = parseInt(h.length === 8 ? h.slice(0,6) : h, 16);
+    v = [((n>>16)&255)/255, ((n>>8)&255)/255, (n&255)/255, h.length === 8 ? parseInt(h.slice(6,8),16)/255 : 1];
+  } else {
+    const m = c.match(/[0-9.]+/g);
+    v = m && m.length >= 3 ? [Math.min(1,+m[0]/255),Math.min(1,+m[1]/255),Math.min(1,+m[2]/255),m[3]!==undefined?Math.min(1,+m[3]):1] : [1,1,1,1];
+  }
+  colorCache.set(c, v); return v;
+}
+function uploadAtlas() {
+  gl.bindTexture(gl.TEXTURE_2D, glTex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasCanvas);
+  atlasDirty = false;
+}
+function ensureAtlas() {
+  const dpr = window.devicePixelRatio || 1;
+  const gw = Math.ceil(charW * dpr) + 2, gh = Math.ceil(charH * dpr) + 2;
+  if (atlasCanvas && gw === glyphW && gh === glyphH) return;
+  glyphW = gw; glyphH = gh; atlasCols = Math.floor(ATLAS_SIZE / glyphW);
+  atlasCanvas = document.createElement('canvas');
+  atlasCanvas.width = ATLAS_SIZE; atlasCanvas.height = ATLAS_SIZE;
+  actx = atlasCanvas.getContext('2d'); actx.textBaseline = 'top';
+  glyphCache.clear(); atlasNext = 1;
+  glyphCache.set('', { u0:0, v0:0, u1:1/ATLAS_SIZE, v1:1/ATLAS_SIZE });
+  for (let i = 0; i < PRELOAD.length; i++) glyph(PRELOAD.charAt(i), false, false);
+  uploadAtlas();
+}
+function glyph(ch, bold, italic) {
+  const key = ch + (bold ? 'B' : '') + (italic ? 'I' : '');
+  const hit = glyphCache.get(key); if (hit) return hit;
+  if (atlasNext >= atlasCols * atlasCols) return glyphCache.get('');
+  const idx = atlasNext++;
+  const x = (idx % atlasCols) * glyphW, y = Math.floor(idx / atlasCols) * glyphH;
+  actx.clearRect(x, y, glyphW, glyphH);
+  actx.fillStyle = '#fff';
+  actx.font = (bold ? 'bold ' : '') + (italic ? 'italic ' : '') + FONT_SIZE * (window.devicePixelRatio || 1) + 'px ' + FONT_FAMILY;
+  actx.fillText(ch, x + 1, y + 1);
+  const g = { u0:x/ATLAS_SIZE, v0:y/ATLAS_SIZE, u1:(x+glyphW)/ATLAS_SIZE, v1:(y+glyphH)/ATLAS_SIZE };
+  glyphCache.set(key, g); atlasDirty = true; return g;
+}
+let instances = [];
+function quad(arr, x, y, w, h, fg, bg, g, flags) {
+  const f = fg || [1,1,1,1], b = bg || [0,0,0,1], uv = g || glyphCache.get('');
+  arr.push(x,y,w,h, uv.u0,uv.v0,uv.u1,uv.v1, f[0],f[1],f[2],f[3], b[0],b[1],b[2],b[3], flags || 0);
+}
+function pushQuad(x, y, w, h, fg, bg, g, flags) { quad(instances, x, y, w, h, fg, bg, g, flags); }
+function pushText(text, x, y, color) {
+  const c = rgba(color), b = rgba(BG);
+  for (let i = 0; i < text.length; i++) pushQuad(x + i * charW, y, charW, charH, c, b, glyph(text.charAt(i), false, false), 0);
+}
+function drawGL() {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  const bg = rgba(BG);
+  gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  ensureAtlas();
+  instances = [];
+  const overlays = [];
+  const total = scrollback.length + cells.length;
+  for (let y = 0; y < rows; y++) {
+    const row = visibleRow(y); if (!row) continue;
+    for (let x = 0; x < cols; x++) {
+      const cell = row[x]; if (!cell) continue;
+      let fg = rgba(cell.fg || FG), bgc = rgba(cell.bg || BG);
+      if (cell.reverse) { const t = fg; fg = bgc; bgc = t; }
+      if (inSelection(x, y)) bgc = rgba(SEL_BG);
+      let flags = (cell.underline || cell.link) ? 1 : 0;
+      if (viewOffset === 0 && cursorVisible && cursorBlink && blinkOn && y === cursorY && x === cursorX) {
+        if (cursorStyle === 'block') { fg = rgba(CURSOR_FG); bgc = rgba(CURSOR_BG); }
+        else if (cursorStyle === 'underline') quad(overlays, x*charW, y*charH+charH-2, charW, 2, fg, rgba(CURSOR_BG), glyphCache.get(''), 0);
+        else quad(overlays, x*charW, y*charH, 2, charH, fg, rgba(CURSOR_BG), glyphCache.get(''), 0);
+      }
+      for (let k = 0; k < searchMatches.length; k++) {
+        const m = searchMatches[k];
+        if (m.row - (total - rows - viewOffset) === y && x >= m.x && x < m.x + m.len) {
+          bgc = rgba(k === searchIndex ? '#f38ba8' : '#f9e2af'); break;
+        }
+      }
+      pushQuad(x*charW, y*charH, charW, charH, fg, bgc, glyph(cell.ch || ' ', !!cell.bold, !!cell.italic), flags);
+    }
+  }
+  for (let i = 0; i < overlays.length; i++) instances.push(overlays[i]);
+  if (viewOffset > 0) pushText('scrollback: -' + viewOffset + '  (scroll down / Esc to return)', 8, h - charH - 4, '#f9e2af');
+  if (bellUntil > Date.now()) {
+    const c = rgba('#f38ba8'), blank = glyphCache.get('');
+    pushQuad(0,0,w,2,c,c,blank,0); pushQuad(0,h-2,w,2,c,c,blank,0);
+    pushQuad(0,0,2,h,c,c,blank,0); pushQuad(w-2,0,2,h,c,c,blank,0);
+  }
+  if (atlasDirty) uploadAtlas();
+  gl.useProgram(glProg); gl.bindVertexArray(glVao); gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instances), gl.DYNAMIC_DRAW);
+  gl.uniform2f(glLoc.res, w, h);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, glTex);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances.length / 17);
+  gl.bindVertexArray(null);
+}
+let canvas = document.getElementById('screen');
+let gl = null;
+try { gl = canvas.getContext('webgl2', { alpha:false, antialias:false, powerPreference:'high-performance' }); } catch (e) { gl = null; }
+if (gl && !initGLShaders()) {
+  const fresh = canvas.cloneNode(false);
+  canvas.replaceWith(fresh);
+  canvas = fresh;
+  gl = null;
+}
+const ctx = gl ? document.createElement('canvas').getContext('2d') : canvas.getContext('2d', { alpha:false });
 const input = document.getElementById('focus');
 const statusEl = document.getElementById('status');
+function coreStatus() {
+  return (wasm ? 'WezTerm core (WASM)' : 'renderer compatible') + (gl ? ' · WebGL2' : ' · Canvas 2D');
+}
 
 // ── Núcleo real de WezTerm compilado a WASM (con fallback al parser TS) ──
 const WASM_JS = '${wasmJs}';
@@ -209,9 +387,9 @@ let wasm = null;
 import(WASM_JS).then(async m => {
   if (typeof m.default === 'function') await m.default();
   wasm = m;
-  if (statusEl) statusEl.textContent = 'WezTerm core (WASM)';
+  if (statusEl) statusEl.textContent = coreStatus();
 }).catch(() => {
-  if (statusEl) statusEl.textContent = 'renderer compatible';
+  if (statusEl) statusEl.textContent = coreStatus();
 });
 
 // ── Colores y fuente leídos de ~/.config/wezterm/wezterm.lua ──
@@ -252,7 +430,7 @@ function flashBell() {
   if (statusEl) statusEl.textContent = 'campana';
   setTimeout(() => {
     if (Date.now() >= bellUntil && statusEl) {
-      statusEl.textContent = wasm ? 'WezTerm core (WASM)' : 'renderer compatible';
+      statusEl.textContent = coreStatus();
     }
     draw();
   }, 180);
@@ -654,7 +832,7 @@ searchInput.addEventListener('keydown', (e) => {
   }
 });
 
-function draw() {
+function draw2D() {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   ctx.fillStyle = BG; ctx.fillRect(0, 0, w, h);
   ctx.textBaseline = 'top';
@@ -716,6 +894,8 @@ function draw() {
     ctx.strokeRect(1, 1, w - 2, h - 2);
   }
 }
+
+function draw() { if (gl) drawGL(); else draw2D(); }
 
 // Blink loop
 setInterval(() => {
@@ -892,7 +1072,7 @@ window.addEventListener('message', (e) => {
         applyWasm(data);
       } catch (e) {
         wasm = null;
-        if (statusEl) statusEl.textContent = 'renderer compatible';
+        if (statusEl) statusEl.textContent = coreStatus();
       }
     }
     if (viewOffset > 0) viewOffset = Math.min(viewOffset, scrollback.length);
@@ -909,6 +1089,7 @@ measure();
 initGrid();
 draw();
 vscode.postMessage({ t: 'start', cols, rows });
+vscode.postMessage({ t: 'renderer', value: gl ? 'webgl2' : 'canvas2d' });
 input.focus();
 </script>
 </body>
