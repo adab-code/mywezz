@@ -2,6 +2,16 @@
 
 Dos formas de usar sesiones reales de WezTerm dentro de VS Code, sin ventana externa.
 
+## Integración «como Git» en la UI
+
+- **Perfil `WezTerm (mux)`** en el desplegable del panel TERMINAL: botón `+` →
+  «WezTerm (mux)», o «Terminal: Create New Terminal (With Profile)». Sale con
+  icono de terminal y usa el mismo pane real del mux que `Ctrl+Alt+W`.
+- **Icono «WezTerm» en la barra de actividad** (como Source Control), con la
+  vista «Panes del mux»: lista de panes vivos con `cwd`, botones para abrir en
+  TERMINAL, abrir en Canvas, crear uno nuevo y matar el pane. Se actualiza al
+  abrir la vista y con el botón Refresh.
+
 ## 1. Panel TERMINAL (`Pseudoterminal`)
 
 - `Ctrl+Alt+W` — nuevo pane de WezTerm en el panel TERMINAL

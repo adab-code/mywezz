@@ -15,7 +15,9 @@
     "onCommand:weztermPane.attach",
     "onCommand:weztermPane.rebuildBridge",
     "onCommand:weztermPane.canvas",
-    "onCommand:weztermPane.canvasAttach"
+    "onCommand:weztermPane.canvasAttach",
+    "onTerminalProfile:weztermPane.profile",
+    "onView:weztermPane.panes"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -24,8 +26,51 @@
       { "command": "weztermPane.attach", "title": "WezTerm Pane: Attach to last pane" },
       { "command": "weztermPane.rebuildBridge", "title": "WezTerm Pane: Rebuild bridge binary" },
       { "command": "weztermPane.canvas", "title": "WezTerm Pane: Open Canvas (renderer propio)" },
-      { "command": "weztermPane.canvasAttach", "title": "WezTerm Pane: Attach Canvas to pane" }
+      { "command": "weztermPane.canvasAttach", "title": "WezTerm Pane: Attach Canvas to pane" },
+      { "command": "weztermPane.refresh", "title": "WezTerm Pane: Refresh panes", "icon": "$(refresh)" },
+      { "command": "weztermPane.openTerminal", "title": "WezTerm Pane: Open in TERMINAL", "icon": "$(terminal)" },
+      { "command": "weztermPane.openCanvasTree", "title": "WezTerm Pane: Open in Canvas", "icon": "$(preview)" },
+      { "command": "weztermPane.killPane", "title": "WezTerm Pane: Kill pane", "icon": "$(trash)" }
     ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "weztermPane.profile",
+          "title": "WezTerm (mux)",
+          "icon": "$(terminal)"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "weztermPane",
+          "title": "WezTerm",
+          "icon": "$(terminal)"
+        }
+      ]
+    },
+    "views": {
+      "weztermPane": [
+        {
+          "id": "weztermPane.panes",
+          "name": "Panes del mux",
+          "contextualTitle": "WezTerm"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "weztermPane.refresh", "when": "view == weztermPane.panes", "group": "navigation" },
+        { "command": "weztermPane.new", "when": "view == weztermPane.panes", "group": "navigation" },
+        { "command": "weztermPane.canvas", "when": "view == weztermPane.panes", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "weztermPane.openTerminal", "when": "view == weztermPane.panes && viewItem == pane", "group": "inline" },
+        { "command": "weztermPane.openCanvasTree", "when": "view == weztermPane.panes && viewItem == pane", "group": "inline" },
+        { "command": "weztermPane.killPane", "when": "view == weztermPane.panes && viewItem == pane", "group": "inline" }
+      ]
+    },
     "keybindings": [
       { "command": "weztermPane.new", "key": "ctrl+alt+w" },
       { "command": "weztermPane.attach", "key": "ctrl+alt+shift+w" },

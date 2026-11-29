@@ -22,9 +22,14 @@ const mockVscode = {
   ViewColumn: { Active: 1 },
   Uri: { file: (p) => ({ fsPath: p, toString: () => p }) },
   ThemeIcon: class {},
+  TerminalProfile: class {},
+  EventEmitter: class { event = () => ({ dispose() {} }); fire() {} dispose() {} },
+  TreeItemCollapsibleState: { None: 0 },
   env: { clipboard: { writeText: async () => {}, readText: async () => "" }, openExternal: async () => {} },
   window: {
     workspaceFolders: [],
+    createTreeView: () => ({ onDidChangeVisibility: () => ({}), dispose() {} }),
+    registerTerminalProfileProvider: () => ({}),
     createWebviewPanel: () => {
       panel = {
         title: "",
@@ -51,6 +56,11 @@ const html = panel.webview.html;
 for (const needle of ["const THEME = ", "searchbar", "clipboardRead", "modifierBits", "OSC 52", "wezterm_wasm.js"]) {
   if (!html.includes(needle)) fail(`HTML sin "${needle}"`);
 }
+
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+if (!pkg.contributes.terminal?.profiles?.some((p) => p.id === "weztermPane.profile")) fail("sin perfil de terminal");
+if (!pkg.contributes.viewsContainers?.activitybar?.some((v) => v.id === "weztermPane")) fail("sin contenedor en activity bar");
+if (!pkg.contributes.views?.weztermPane?.some((v) => v.id === "weztermPane.panes")) fail("sin vista de panes");
 const script = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1];
 if (!script) fail("sin script en el webview");
 const tmp = path.join(os.tmpdir(), `mywezz-webview-${process.pid}.js`);

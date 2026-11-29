@@ -33,6 +33,7 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.listPanes = listPanes;
 exports.activate = activate;
 exports.deactivate = deactivate;
 const vscode = __importStar(require("vscode"));
@@ -42,6 +43,75 @@ const fs = __importStar(require("fs"));
 const webview_1 = require("./webview");
 const config_1 = require("./config");
 const socket_1 = require("./socket");
+class PaneItem extends vscode.TreeItem {
+    info;
+    constructor(info) {
+        super(`#${info.pane} ${info.title || "(sin título)"}`, vscode.TreeItemCollapsibleState.None);
+        this.info = info;
+        this.description = info.cwd;
+        this.tooltip = `${info.title}\n${info.size}\n${info.cwd}`;
+        this.iconPath = new vscode.ThemeIcon("terminal");
+        this.contextValue = "pane";
+    }
+}
+class PaneTreeProvider {
+    emitter = new vscode.EventEmitter();
+    onDidChangeTreeData = this.emitter.event;
+    panes = [];
+    socket;
+    refresh() {
+        this.emitter.fire(undefined);
+    }
+    async load() {
+        try {
+            const cfg = vscode.workspace.getConfiguration("weztermPane");
+            const wezterm = cfg.get("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
+            this.socket = await (0, socket_1.resolveWezTermSocket)(wezterm);
+            this.panes = await listPanes(wezterm, this.socket);
+        }
+        catch (err) {
+            this.panes = [];
+            outputChannel.appendLine(`[panes] ${err instanceof Error ? err.message : String(err)}`);
+        }
+        this.refresh();
+    }
+    getTreeItem(element) {
+        return element;
+    }
+    async getChildren() {
+        if (!this.panes.length)
+            await this.load();
+        if (!this.panes.length) {
+            outputChannel.appendLine("[panes] el mux no tiene panes; usa 'New' para crear uno");
+        }
+        return this.panes.map((p) => new PaneItem(p));
+    }
+    get parent() {
+        return undefined;
+    }
+    dispose() {
+        this.emitter.dispose();
+    }
+    async kill(item) {
+        try {
+            const cfg = vscode.workspace.getConfiguration("weztermPane");
+            const wezterm = cfg.get("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
+            const socket = this.socket ?? (await (0, socket_1.resolveWezTermSocket)(wezterm));
+            await new Promise((resolve, reject) => {
+                const env = { ...process.env, WEZTERM_UNIX_SOCKET: socket };
+                const child = (0, child_process_1.spawn)(wezterm, ["cli", "--prefer-mux", "--no-auto-start", "kill-pane", String(item.info.pane)], { env, stdio: "ignore" });
+                const timer = setTimeout(() => child.kill(), 5000);
+                child.on("error", (e) => { clearTimeout(timer); reject(e); });
+                child.on("exit", (c) => { clearTimeout(timer); c === 0 ? resolve() : reject(new Error(`kill-pane: ${c}`)); });
+            });
+            this.panes = this.panes.filter((p) => p.pane !== item.info.pane);
+            this.refresh();
+        }
+        catch (err) {
+            vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+        }
+    }
+}
 let lastPane;
 let outputChannel;
 class WezTermPty {
@@ -295,9 +365,36 @@ async function openPane(ext, command, attachPane) {
 function activate(ext) {
     outputChannel = vscode.window.createOutputChannel("WezTerm Pane");
     ext.subscriptions.push(outputChannel);
+    const tree = new PaneTreeProvider();
+    const view = vscode.window.createTreeView("weztermPane.panes", { treeDataProvider: tree, showCollapseAll: false });
+    ext.subscriptions.push(view, tree);
+    ext.subscriptions.push(vscode.window.registerTerminalProfileProvider("weztermPane.profile", {
+        provideTerminalProfile: async () => {
+            const cfg = vscode.workspace.getConfiguration("weztermPane");
+            const wezterm = cfg.get("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
+            const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            const pty = new WezTermPty(bridgePath(ext), wezterm, await (0, socket_1.resolveWezTermSocket)(wezterm), { cwd });
+            return new vscode.TerminalProfile({
+                name: "WezTerm (mux)",
+                pty,
+                iconPath: new vscode.ThemeIcon("terminal"),
+            });
+        },
+    }));
+    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.refresh", () => tree.load()));
+    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.openTerminal", async (item) => {
+        await openPane(ext, undefined, item.info.pane);
+    }));
+    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.openCanvasTree", async (item) => {
+        await openCanvasPane(ext, item.info.pane);
+    }));
+    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.killPane", (item) => tree.kill(item)));
+    view.onDidChangeVisibility((e) => { if (e.visible)
+        void tree.load(); });
     ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.new", async () => {
         const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
         await openPane(ext, { cwd });
+        await tree.load();
     }));
     ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.canvas", () => openCanvasPane(ext)));
     ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.canvasAttach", async () => {
