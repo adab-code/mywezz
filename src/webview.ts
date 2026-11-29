@@ -37,9 +37,9 @@ export function openCanvas(
 
   const env = { ...process.env };
   env.WEZTERM_PANE_EXE = wezterm;
-  // El Canvas usa el enlace persistente al mux: el sondeo del bridge queda
-  // como salvavidas muy lento, no como bucle principal de renderizado.
-  env.WEZTERM_PANE_POLL_MS = String(Math.max(pollMs, 60000));
+  // Se mantiene el sondeo del bridge como base; el enlace persistente solo
+  // acelera los snapshots, no es el único camino de renderizado.
+  env.WEZTERM_PANE_POLL_MS = String(pollMs);
   if (socket) env.WEZTERM_UNIX_SOCKET = socket;
   else delete env.WEZTERM_UNIX_SOCKET;
   // El mux headless no tiene pane enfocado: la CLI usa el pane 0 como origen.

@@ -1,4 +1,7 @@
 import { spawn } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 
 let log: (message: string) => void = () => undefined;
 const lastWarning = new Map<string, string>();
@@ -91,7 +94,39 @@ export async function firstPaneSize(
 
 /** Panes auxiliares creados para que `adjust-pane-size` pueda fijar cols/rows.
  *  Sin hermanos, esta versión de WezTerm no puede cambiar el tamaño de un pane. */
-const helperIds = new Map<number, { right: number; bottom: number }>();
+const HELPERS_FILE = path.join(os.tmpdir(), "mywezz-pane-helpers.json");
+
+type HelperPair = { right: number; bottom: number };
+
+function loadHelpers(): Map<number, HelperPair> {
+  const map = new Map<number, HelperPair>();
+  try {
+    const data = JSON.parse(fs.readFileSync(HELPERS_FILE, "utf8")) as Record<string, HelperPair>;
+    for (const [key, value] of Object.entries(data)) {
+      const pane = Number(key);
+      if (Number.isFinite(pane) && value && Number.isFinite(value.right) && Number.isFinite(value.bottom)) {
+        map.set(pane, value);
+      }
+    }
+  } catch {
+    /* primera ejecución o archivo corrupto */
+  }
+  return map;
+}
+
+function saveHelpers(map: Map<number, HelperPair>): void {
+  const data: Record<string, HelperPair> = {};
+  for (const [pane, ids] of map) data[String(pane)] = ids;
+  try {
+    fs.writeFileSync(HELPERS_FILE, JSON.stringify(data), "utf8");
+  } catch {
+    /* no crítico: se reconstruyen al reiniciar */
+  }
+}
+
+// Persistimos los ids para reutilizar los auxiliares también tras recargar
+// VS Code; si no, `ensurePaneHelpers` creaba un par nuevo en cada recarga.
+const helperIds = loadHelpers();
 
 async function splitHelper(
   wezterm: string,
@@ -132,6 +167,7 @@ export async function ensurePaneHelpers(
       return false;
     }
     helperIds.delete(pane); // un auxiliar murió: se crea de nuevo
+    saveHelpers(helperIds);
   }
   const rows = await listPaneRows(wezterm, socket);
   const mine = rows.find((r) => r.pane === pane);
@@ -145,6 +181,7 @@ export async function ensurePaneHelpers(
     throw new Error(`No se pudieron crear los panes auxiliares del pane #${pane}`);
   }
   helperIds.set(pane, { right, bottom });
+  saveHelpers(helperIds);
   return true;
 }
 
@@ -153,6 +190,7 @@ export async function releasePaneHelpers(wezterm: string, socket: string, pane: 
   const helpers = helperIds.get(pane);
   if (!helpers) return;
   helperIds.delete(pane);
+  saveHelpers(helperIds);
   for (const id of [helpers.right, helpers.bottom]) {
     await cliRaw(wezterm, socket, ["kill-pane", "--pane-id", String(id)]);
   }

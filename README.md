@@ -107,9 +107,9 @@ protocolo del mux directamente:
 - `WriteToPane` (PDU 9) envía el teclado por el socket, sin lanzar
   `wezterm.exe cli send-text` por cada tecla.
 - Las notificaciones `GetPaneRenderChangesResponse` (PDU 25) disparan una
-  instantánea `get-text --escapes` **solo cuando el pane cambia**, en lugar de
-  sondear en bucle. El sondeo del bridge queda como salvavidas lento (60 s) y
-  el input por CLI como fallback si el proxy no está listo.
+  instantánea `get-text --escapes` cuando el pane cambia. El sondeo normal del
+  bridge se mantiene activo como base: si el proxy no arranca, el terminal
+  **nunca queda en blanco**. El input por CLI sigue como fallback.
 - El proxy usa una config Lua mínima generada en `%TEMP%` que apunta al socket
   privado `mywezz.sock`; no toca la GUI del usuario.
 
@@ -135,7 +135,7 @@ alguna. Para diagnosticar, define `WEZTERM_PANE_DEBUG=1` antes de abrir el panel
 
 - `weztermPane.weztermExe` — ruta a `wezterm.exe`
 - `weztermPane.bridgeExe` — bridge alternativo (opcional)
-- `weztermPane.pollMs` — intervalo de refresco ANSI para pane enganchados (por defecto 30); los panes nuevos usan el enlace persistente y eventos de render
+- `weztermPane.pollMs` — intervalo de refresco ANSI (por defecto 30); el enlace persistente añade snapshots por evento sobre esa base
 
 ## Recompilar
 

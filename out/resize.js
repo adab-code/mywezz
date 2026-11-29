@@ -1,4 +1,37 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.setResizeLogger = setResizeLogger;
 exports.cliRaw = cliRaw;
@@ -9,6 +42,9 @@ exports.ensurePaneHelpers = ensurePaneHelpers;
 exports.releasePaneHelpers = releasePaneHelpers;
 exports.warnPaneSize = warnPaneSize;
 const child_process_1 = require("child_process");
+const fs = __importStar(require("fs"));
+const os = __importStar(require("os"));
+const path = __importStar(require("path"));
 let log = () => undefined;
 const lastWarning = new Map();
 function setResizeLogger(fn) {
@@ -83,7 +119,37 @@ async function firstPaneSize(wezterm, socket) {
 }
 /** Panes auxiliares creados para que `adjust-pane-size` pueda fijar cols/rows.
  *  Sin hermanos, esta versión de WezTerm no puede cambiar el tamaño de un pane. */
-const helperIds = new Map();
+const HELPERS_FILE = path.join(os.tmpdir(), "mywezz-pane-helpers.json");
+function loadHelpers() {
+    const map = new Map();
+    try {
+        const data = JSON.parse(fs.readFileSync(HELPERS_FILE, "utf8"));
+        for (const [key, value] of Object.entries(data)) {
+            const pane = Number(key);
+            if (Number.isFinite(pane) && value && Number.isFinite(value.right) && Number.isFinite(value.bottom)) {
+                map.set(pane, value);
+            }
+        }
+    }
+    catch {
+        /* primera ejecución o archivo corrupto */
+    }
+    return map;
+}
+function saveHelpers(map) {
+    const data = {};
+    for (const [pane, ids] of map)
+        data[String(pane)] = ids;
+    try {
+        fs.writeFileSync(HELPERS_FILE, JSON.stringify(data), "utf8");
+    }
+    catch {
+        /* no crítico: se reconstruyen al reiniciar */
+    }
+}
+// Persistimos los ids para reutilizar los auxiliares también tras recargar
+// VS Code; si no, `ensurePaneHelpers` creaba un par nuevo en cada recarga.
+const helperIds = loadHelpers();
 async function splitHelper(wezterm, socket, pane, side) {
     for (let attempt = 0; attempt < 3; attempt++) {
         const out = await cliRaw(wezterm, socket, [
@@ -114,6 +180,7 @@ async function ensurePaneHelpers(wezterm, socket, pane) {
             return false;
         }
         helperIds.delete(pane); // un auxiliar murió: se crea de nuevo
+        saveHelpers(helperIds);
     }
     const rows = await listPaneRows(wezterm, socket);
     const mine = rows.find((r) => r.pane === pane);
@@ -130,6 +197,7 @@ async function ensurePaneHelpers(wezterm, socket, pane) {
         throw new Error(`No se pudieron crear los panes auxiliares del pane #${pane}`);
     }
     helperIds.set(pane, { right, bottom });
+    saveHelpers(helperIds);
     return true;
 }
 /** Limpieza al cerrar el terminal de VS Code. */
@@ -138,6 +206,7 @@ async function releasePaneHelpers(wezterm, socket, pane) {
     if (!helpers)
         return;
     helperIds.delete(pane);
+    saveHelpers(helperIds);
     for (const id of [helpers.right, helpers.bottom]) {
         await cliRaw(wezterm, socket, ["kill-pane", "--pane-id", String(id)]);
     }

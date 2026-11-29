@@ -157,12 +157,10 @@ class WezTermPty {
         this.screen.resize(initialDimensions?.columns ?? 80, initialDimensions?.rows ?? 24);
         const env = { ...process.env };
         env.WEZTERM_PANE_EXE = this.wezterm;
-        // Los panes nuevos usan el enlace persistente: el sondeo del bridge queda
-        // como salvavidas lento. Al enganchar conservamos el sondeo original para
-        // no interferir con la carga del scrollback.
-        env.WEZTERM_PANE_POLL_MS = String(this.attachPane !== undefined
-            ? vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30
-            : 60000);
+        // El sondeo del bridge se mantiene siempre activo: el enlace persistente
+        // acelera los cambios, pero si el proxy no arranca el pane nunca queda
+        // en blanco.
+        env.WEZTERM_PANE_POLL_MS = String(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30);
         // Usamos el socket del mux propio, nunca el `gui-sock-*` de la GUI.
         env.WEZTERM_UNIX_SOCKET = this.socket;
         // En un mux headless no hay pane "enfocado". La CLI necesita una referencia
