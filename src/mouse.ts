@@ -59,7 +59,13 @@ export class MouseBridge {
     });
     this.child.on("error", (err) => this.target.log(`error: ${err.message}`));
     this.child.on("exit", (code) => {
-      if (!this.disposed) this.target.log(`hook salió con ${code}`);
+      this.child = undefined;
+      if (!this.disposed) {
+        this.target.log(`hook salió con ${code}; reiniciando`);
+        // Si el hook muere (recarga de VS Code, cierre del host), el ratón deja
+        // de funcionar sin que nada lo delate: lo levantamos de nuevo.
+        setTimeout(() => this.start(), 1000);
+      }
     });
     // El panel puede moverse, redimensionarse o cambiar de tema sin que VS Code
     // avise al Pseudoterminal: recalcular de vez en cuando evita un rect viejo.
