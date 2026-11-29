@@ -61,9 +61,11 @@ async function firstPaneSize(wezterm, socket) {
     }
     return undefined;
 }
-/** Localiza y (opcionalmente) redimensiona la ventana oculta del muxWezTerm.
- *  Se usa PowerShell porque Node no expone user32.dll. La ventana se oculta
- *  siempre: el usuario solo ve el panel TERMINAL de VS Code. */
+/** Localiza y (opcionalmente) redimensiona la ventana del mux de WezTerm.
+ *  Se usa PowerShell porque Node no expone user32.dll. La ventana permanece
+ *  visible para que WezTerm siga renderizando (`get-text --escapes` del bridge
+ *  devuelve una pantalla vacía si está oculta), pero fuera de pantalla y sin
+ *  activar: el usuario solo ve el panel TERMINAL de VS Code. */
 const PS_WINDOW = String.raw `
 Add-Type @"
 using System;
@@ -96,14 +98,18 @@ $pidWz = 0
 if ($env:WZ_PID -match '^\d+$') { $pidWz = [uint32]$env:WZ_PID }
 $h = [WzWin]::Find($pidWz)
 if ($h -eq [IntPtr]::Zero) { Write-Output 'NONE'; exit 1 }
-[void][WzWin]::ShowWindow($h, 0)
+# Visible pero sin activar: WezTerm no actualiza el contenido de un pane
+# oculto y el comando get-text --escapes devolvería pantallas en blanco.
+[void][WzWin]::ShowWindow($h, 4)
 $r = New-Object WzWin+RECT
 [void][WzWin]::GetWindowRect($h, [ref]$r)
-if ($env:WZ_MOVE -eq '1') {
-  [void][WzWin]::MoveWindow($h, $r.Left, $r.Top, [int]$env:WZ_W, [int]$env:WZ_H, $true)
-  Start-Sleep -Milliseconds 200
-  [void][WzWin]::GetWindowRect($h, [ref]$r)
-}
+# Fuera de pantalla de forma permanente, sin molestar al usuario.
+$x = -30000; $y = -30000
+$w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
+if ($env:WZ_MOVE -eq '1') { $w = [int]$env:WZ_W; $ht = [int]$env:WZ_H }
+[void][WzWin]::MoveWindow($h, $x, $y, $w, $ht, $true)
+Start-Sleep -Milliseconds 200
+[void][WzWin]::GetWindowRect($h, [ref]$r)
 Write-Output "$($r.Left),$($r.Top),$($r.Right - $r.Left),$($r.Bottom - $r.Top)"
 `;
 function windowRect(pid, move) {
@@ -137,13 +143,14 @@ function pidFromSocket(socket) {
  *  WezTerm redimensiona los panes con la ventana, así que no hacen falta panes
  *  auxiliares: se mide la ventana, se calculan los píxeles objetivo y se
  *  corrige en bucle hasta que `cli list` devuelve exactamente cols x rows.
- *  La ventana queda oculta y fuera de pantalla; solo se ve el panel de VS Code. */
+ *  La ventana queda visible pero fuera de pantalla; solo se ve el panel de
+ *  VS Code. */
 async function resizeMuxWindow(wezterm, socket, cols, rows) {
     const pid = pidFromSocket(socket);
     const initial = await firstPaneSize(wezterm, socket);
     if (!initial)
         return;
-    // Siempre ocultamos la ventana, incluso si el tamaño ya coincide.
+    // Siempre la dejamos visible y fuera de pantalla, incluso si el tamaño ya coincide.
     const currentRect = windowRect(pid);
     if (!currentRect) {
         warn("window", "[resize] no se encontró la ventana del mux de WezTerm");

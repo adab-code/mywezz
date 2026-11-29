@@ -35,8 +35,11 @@ secuencias de teclado directas al pane.
 (`src/resize.ts`). WezTerm redimensiona sus panes con la ventana, así que no hay
 panes auxiliares: se mide la ventana, se calculan los píxeles objetivo y se
 corrige en bucle hasta que `cli list` devuelve exactamente `cols x rows`. La
-ventana del mux queda **oculta** y fuera de pantalla; solo se ve el panel de
-VS Code. El ajuste tiene debounce para no saturar la CLI al arrastrar el panel.
+ventana del mux queda **visible pero fuera de pantalla y sin activar**: si se
+oculta, WezTerm deja de renderizar y `get-text --escapes` devuelve una pantalla
+en blanco. El ajuste tiene debounce para no saturar la CLI al arrastrar el panel.
+Si el panel pide más filas de las que caben en la ventana, WezTerm se queda en el
+máximo disponible (con la fuente actual, 38) en lugar de dejar huecos o romper el TUI.
 
 ## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
 

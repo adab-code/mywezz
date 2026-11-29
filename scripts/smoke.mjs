@@ -70,6 +70,12 @@ const resize = await import(pathToFileURL(path.join(root, "out", "resize.js")).h
 for (const name of ["resizeMuxWindow", "firstPaneSize", "cliRaw", "setResizeLogger"]) {
   if (typeof resize[name] !== "function") fail(`resize.js sin ${name}`);
 }
+// El mux debe quedar visible (o get-text devuelve pantallas vacías) pero fuera
+// de pantalla y sin activar (o taparía el panel de VS Code).
+const resizeSrc = fs.readFileSync(path.join(root, "src", "resize.ts"), "utf8");
+for (const needle of ["ShowWindow($h, 4)", "$x = -30000; $y = -30000"]) {
+  if (!resizeSrc.includes(needle)) fail(`resize.ts sin "${needle}"`);
+}
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 if (!pkg.contributes.terminal?.profiles?.some((p) => p.id === "weztermPane.profile")) fail("sin perfil de terminal");
