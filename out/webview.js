@@ -973,6 +973,7 @@ function measure(force) {
 }
 
 let selStart = null, selEnd = null, dragging = false;
+let press = undefined;
 function cellFromPoint(e) {
   const r = canvas.getBoundingClientRect();
   const clamp = (v, max) => Math.max(0, Math.min(Math.max(0, max - 1), Math.floor(v)));
@@ -997,15 +998,18 @@ function visibleRow(y) {
   if (idx < scrollback.length) return scrollback[idx];
   return cells[idx - scrollback.length];
 }
+function hasSelection() { return !!(selStart && selEnd); }
+function clearSelection() { selStart = null; selEnd = null; draw(); }
 function inSelection(x, y) {
   const ends = selectionEnds();
   if (!ends) return false;
   const { a, b } = ends;
   if (y < a.y || y > b.y) return false;
+  if (x < 0 || x >= cols) return false;
   if (y === a.y && y === b.y) return x >= a.x && x <= b.x;
-  if (y === a.y) return x >= a.x;
-  if (y === b.y) return x <= b.x;
-  return true;
+  if (y === a.y) return x >= a.x && x <= cols - 1;
+  if (y === b.y) return x >= 0 && x <= b.x;
+  return x >= 0 && x <= cols - 1;
 }
 function selectedText() {
   const ends = selectionEnds();
@@ -1147,7 +1151,7 @@ new ResizeObserver(() => { measure(); draw(); }).observe(canvas);
 
 canvas.addEventListener('wheel', (e) => {
   const p = cellFromPoint(e);
-  if (mouseReport && !e.shiftKey) {
+  if (mouseSgr && !e.shiftKey) {
     sendMouse(e.deltaY < 0 ? 64 : 65, p.x + 1, p.y + 1, false, e, false);
     e.preventDefault();
     return;
@@ -1160,17 +1164,30 @@ canvas.addEventListener('wheel', (e) => {
 canvas.addEventListener('mousedown', (e) => {
   if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
   const p = cellFromPoint(e);
-  if (mouseReport && !e.shiftKey) {
-    sendMouse(e.button, p.x + 1, p.y + 1, false, e, false);
-    e.preventDefault();
-    return;
-  }
+  const forward = mouseSgr && !e.shiftKey;
+  if (forward) sendMouse(e.button, p.x + 1, p.y + 1, false, e, false);
+  // Sin este focus, Ctrl+Shift+C se lo come VS Code y nunca llega al copiar.
+  input.focus();
+  e.preventDefault();
   if (e.button !== 0) return;
-  selStart = p; selEnd = p; dragging = true; draw();
+  selStart = p; selEnd = p; dragging = true;
+  press = { start: p, forwarded: forward, moved: false };
+  draw();
 });
 canvas.addEventListener('mousemove', (e) => {
   const p = cellFromPoint(e);
-  if (mouseReport && !e.shiftKey) {
+  if (press && !press.moved && (p.x !== press.start.x || p.y !== press.start.y)) {
+    press.moved = true;
+    if (press.forwarded) {
+      // La TUI ya vio el press; le devolvemos el release y pasamos a seleccionar.
+      // Así un clic sigue llegando a OpenCode pero un arrastre sombrea texto.
+      sendMouse(0, press.start.x + 1, press.start.y + 1, false, e, true);
+      press.forwarded = false;
+    }
+  }
+  if (press && !press.forwarded) {
+    if (dragging) { selEnd = p; draw(); }
+  } else if (mouseSgr && !e.shiftKey) {
     const held = (e.buttons & 1) ? 0 : (e.buttons & 2) ? 1 : (e.buttons & 4) ? 2 : undefined;
     if ((held !== undefined && mouseMotion) || (held === undefined && mouseAny)) {
       const key = p.x + ',' + p.y + ',' + (held === undefined ? 'n' : held);
@@ -1180,30 +1197,42 @@ canvas.addEventListener('mousemove', (e) => {
       }
     }
   }
-  if (dragging) { selEnd = p; draw(); }
   const row = visibleRow(p.y);
   const cell = row && row[p.x];
-  canvas.style.cursor = (cell && cell.link && !mouseReport) ? 'pointer' : 'text';
+  canvas.style.cursor = (cell && cell.link && !mouseSgr) ? 'pointer' : 'text';
 });
 canvas.addEventListener('mouseup', (e) => {
-  if (mouseReport && !e.shiftKey) {
+  if (press && press.forwarded) {
     const p = cellFromPoint(e);
     sendMouse(e.button, p.x + 1, p.y + 1, false, e, true);
+    clearSelection();
   }
+  press = undefined;
+  dragging = false;
   lastMouseKey = '';
 });
-window.addEventListener('mouseup', () => { dragging = false; });
+window.addEventListener('mouseup', () => { dragging = false; press = undefined; });
 canvas.addEventListener('click', (e) => {
-  if (mouseReport && !e.shiftKey) return;
+  if (hasSelection()) { input.focus(); return; }
   const p = cellFromPoint(e);
   const row = visibleRow(p.y);
   const cell = row && row[p.x];
-  if (cell && cell.link) { vscode.postMessage({ t: 'openLink', url: cell.link }); return; }
+  if (cell && cell.link && !mouseSgr) { vscode.postMessage({ t: 'openLink', url: cell.link }); return; }
   input.focus();
 });
 canvas.addEventListener('dblclick', (e) => {
   const p = cellFromPoint(e);
   selStart = { x: 0, y: p.y }; selEnd = { x: cols - 1, y: p.y }; draw();
+});
+// Respaldo: si VS Code entrega la tecla como evento copy en vez de keydown.
+window.addEventListener('copy', (e) => {
+  if (!hasSelection()) return; // sin selección, Ctrl+C debe llegar al programa
+  const text = selectedText();
+  if (!text) return;
+  e.preventDefault();
+  try { e.clipboardData && e.clipboardData.setData('text/plain', text); } catch (_) {}
+  vscode.postMessage({ t: 'copy', text });
+  clearSelection();
 });
 
 const keyMapOk = true; void keyMapOk;
@@ -1229,10 +1258,15 @@ input.addEventListener('keydown', (e) => {
     searchIndex = (searchIndex + (e.shiftKey ? -1 : 1) + searchMatches.length) % searchMatches.length;
     gotoMatch(); e.preventDefault(); return;
   }
-  if ((e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') || (e.ctrlKey && e.key === 'Insert')) {
-    if (selStart || selEnd) {
+  const keyLower = e.key.toLowerCase();
+  const copyShortcut = e.ctrlKey && (
+    (e.shiftKey && keyLower === 'c') || keyLower === 'insert' ||
+    (!e.shiftKey && keyLower === 'c' && hasSelection())
+  );
+  if (copyShortcut) {
+    if (hasSelection()) {
       vscode.postMessage({ t: 'copy', text: selectedText() });
-      selStart = null; selEnd = null; draw();
+      clearSelection();
     }
     e.preventDefault(); return;
   }

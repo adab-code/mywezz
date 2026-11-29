@@ -125,8 +125,11 @@ if (webviewSrc.includes("new MuxLink(")) fail("webview.ts abre un proxy por Canv
 for (const needle of ["if (y < a.y || y > b.y) return false;", "const clamp = (v, max)"]) {
   if (!webviewSrc.includes(needle)) fail(`webview.ts sin protección de selección: ${needle}`);
 }
-for (const needle of ["bufferSubData", "hashRow", "sendInput", "globalStateKey"]) {
+for (const needle of ["bufferSubData", "hashRow", "sendInput", "globalStateKey", "const forward = mouseSgr", "window.addEventListener('copy'", "hasSelection()"]) {
   if (!webviewSrc.includes(needle)) fail(`webview.ts sin ${needle}`);
+}
+if (webviewSrc.includes("if (mouseReport && !e.shiftKey)")) {
+  fail("webview.ts sigue devolviendo el mousedown sin seleccionar cuando hay reporte de ratón");
 }
 if (!html.includes('id="perf"')) fail("HTML sin HUD de rendimiento");
 

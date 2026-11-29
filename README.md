@@ -57,7 +57,7 @@ Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
 - Negrita, cursiva, subrayado, video inverso
 - Cursor configurable por DECSCUSR (`\x1b[q`): bloque, subrayado o barra, con parpadeo
 - **Scrollback real del mux** con rueda del ratón (hasta 20 000 líneas, como tu config): se pide con `get-text --start-line/-end-line` al abrir el Canvas, porque el core WASM solo mantiene la pantalla viva
-- **Selección** con arrastre, doble clic para seleccionar línea y `Ctrl+C` para copiar; el resaltado se limita a las celdas seleccionadas (ni un arrastre hasta el borde llega a pintar toda la rejilla)
+- **Selección** con arrastre y doble clic para seleccionar línea. Arrastrar siempre resalta/copia aunque OpenCode haya activado el ratón: el clic sigue llegando a la TUI, pero en cuanto te mueves una celda se cancela ese clic y empieza la selección. El resaltado queda acotado a la rejilla y a las celdas seleccionadas.
 - **Bracketed paste** (`ESC[200~…ESC[201~`) cuando el programa lo activa con `?2004h`
 - **OSC 52** bidireccional: `ESC]52;c;<base64>ESC\\` copia al portapapeles y `ESC]52;c;?ESC\\` lo lee
 - **Ratón SGR 1006**: clics, rueda y movimiento (`?1006h`, `?1002h`, `?1003h`) para vim/tmux/less
@@ -66,7 +66,7 @@ Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
   `Ctrl+Home/End`, `Alt+letra`, `Ctrl+espacio`, `Ctrl+\\`, composición IME
 - **Título de pestaña** vía OSC 0/1/2 y **campana** visual con `BEL`/OSC 777
 - **Búsqueda en scrollback** con `Ctrl+Shift+F` (`F3` siguiente, `Shift+F3` anterior)
-- Copia de selección con `Ctrl+Shift+C` / `Ctrl+Insert`; `Ctrl+C` siempre llega al programa
+- Copia de selección con `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+Insert` cuando hay selección; sin selección, `Ctrl+C` sigue llegando al programa (interrumpe OpenCode/nvim)
 
 ## Núcleo real de WezTerm en el Canvas
 
@@ -136,9 +136,12 @@ Shift+Tab, Ctrl+flecha y texto) por las dos vías: PDU del mux y CLI
 `--no-paste`. Documenta además que `send-text` **con** paste convierte Enter en
 `0D 0A`, otra razón para no usarlo con TUI.
 
-`npm test` incluye además `scripts/shared-link-test.mjs`: verifica que dos
-suscriptores comparten un único proxy, que ambos reciben los eventos de render
-y que el proceso se cierra solo al irse el último.
+`npm test` incluye además:
+- `scripts/shared-link-test.mjs`: dos suscriptores comparten un único proxy,
+  ambos reciben los eventos de render y el proceso se cierra al irse el último.
+- `scripts/selection-test.mjs`: comprueba con las funciones reales del Canvas
+  que un arrastre hasta el borde se acota a la rejilla, que el arrastre inverso
+  copia lo mismo y que `inSelection(10, 0)` ya no desborda.
 
 Esto se aplica tanto al perfil TERMINAL como al Canvas. El bridge `.exe` no se
 ha recompilado: toda la lógica nueva vive en TypeScript.
