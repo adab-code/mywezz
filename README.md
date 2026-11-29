@@ -20,6 +20,13 @@ Dos formas de usar sesiones reales de WezTerm dentro de VS Code, sin ventana ext
 
 El pane vive en el mux real de WezTerm: usa tu `wezterm.lua` para shell, entorno y persistencia.
 VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS Code).
+
+**TUI de pantalla completa (OpenCode, nvim, htop):** el bridge entrega
+instantáneas completas del pane; el adaptador convierte cada instantánea en una
+rejilla y escribe **solo las celdas cambiadas** con posicionamiento absoluto
+(`src/screen.ts`). No se borra la pantalla, no se introducen CR/LF y el cursor
+se guarda y restaura, así que los cuadros y bordes no se rompen. Se verifica con
+ligaduras/colores extendidos de WezTerm (`38:2::r:g:b`).
 Los keybindings/leader de la GUI de WezTerm **no** se disparan desde la CLI; se envían
 secuencias de teclado directas al pane.
 

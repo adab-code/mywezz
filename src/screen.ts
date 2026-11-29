@@ -1,0 +1,246 @@
+/**
+ * Renderer diferencial para el stream de `wezterm cli get-text --escapes`.
+ *
+ * El bridge entrega una instantánea completa de la pantalla del pane en cada
+ * cambio. Volcar esa instantánea con `\x1b[2J\x1b[H` destruye el estado de las
+ * aplicaciones de pantalla completa (OpenCode, nvim, htop): borra el buffer
+ * alternativo, introduce saltos de línea y hace que los cuadros se rompan.
+ *
+ * Esta clase convierte cada instantánea en una rejilla de celdas y emite solo
+ * las celdas que cambiaron, posicionadas de forma absoluta. No se borra la
+ * pantalla, no se escriben CR/LF y el cursor se guarda y se restaura.
+ */
+
+type Cell = { ch: string; sgr: string };
+
+type Attrs = {
+  fg?: string;
+  bg?: string;
+  bold: boolean;
+  dim: boolean;
+  italic: boolean;
+  underline: boolean;
+  reverse: boolean;
+  strike: boolean;
+};
+
+const EMPTY: Cell = { ch: " ", sgr: "\x1b[0m" };
+
+function defaultAttrs(): Attrs {
+  return { bold: false, dim: false, italic: false, underline: false, reverse: false, strike: false };
+}
+
+/** Normaliza los atributos a una secuencia SGR canónica, comparable por texto. */
+function sgrOf(a: Attrs): string {
+  const p: number[] = [0];
+  if (a.bold) p.push(1);
+  if (a.dim) p.push(2);
+  if (a.italic) p.push(3);
+  if (a.underline) p.push(4);
+  if (a.strike) p.push(9);
+  if (a.reverse) p.push(7);
+  if (a.fg) {
+    if (a.fg.startsWith("#")) {
+      const h = a.fg.slice(1);
+      p.push(38, 2, parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16));
+    } else {
+      p.push(38, 5, Number(a.fg));
+    }
+  }
+  if (a.bg) {
+    if (a.bg.startsWith("#")) {
+      const h = a.bg.slice(1);
+      p.push(48, 2, parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16));
+    } else {
+      p.push(48, 5, Number(a.bg));
+    }
+  }
+  return "\x1b[" + p.join(";") + "m";
+}
+
+function applySgr(a: Attrs, params: number[]): void {
+  let i = 0;
+  while (i < params.length) {
+    const n = params[i++] ?? 0;
+    switch (n) {
+      case 0: Object.assign(a, defaultAttrs()); break;
+      case 1: a.bold = true; break;
+      case 2: a.dim = true; break;
+      case 3: a.italic = true; break;
+      case 4: a.underline = true; break;
+      case 7: a.reverse = true; break;
+      case 9: a.strike = true; break;
+      case 21: case 22: a.bold = false; a.dim = false; break;
+      case 23: a.italic = false; break;
+      case 24: a.underline = false; break;
+      case 27: a.reverse = false; break;
+      case 29: a.strike = false; break;
+      case 39: a.fg = undefined; break;
+      case 49: a.bg = undefined; break;
+      case 38: case 48: {
+        const mode = params[i++];
+        let value: string | undefined;
+        if (mode === 5) value = String(params[i++] ?? 0);
+        else if (mode === 2) {
+          const r = params[i++] ?? 0, g = params[i++] ?? 0, b = params[i++] ?? 0;
+          value = "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+        }
+        if (n === 38) a.fg = value; else a.bg = value;
+        break;
+      }
+      default:
+        if (n >= 30 && n <= 37) a.fg = String(n - 30);
+        else if (n >= 40 && n <= 47) a.bg = String(n - 40);
+        else if (n >= 90 && n <= 97) a.fg = String(n - 90 + 8);
+        else if (n >= 100 && n <= 107) a.bg = String(n - 100 + 8);
+    }
+  }
+}
+
+export class ScreenDiff {
+  private cols = 0;
+  private rows = 0;
+  private previous: Cell[][] = [];
+
+  resize(cols: number, rows: number): void {
+    if (cols === this.cols && rows === this.rows) return;
+    this.cols = cols;
+    this.rows = rows;
+    this.previous = this.blank();
+  }
+
+  private blank(): Cell[][] {
+    return Array.from({ length: this.rows }, () => Array.from({ length: this.cols }, () => ({ ...EMPTY })));
+  }
+
+  /** Convierte la instantánea en celdas y devuelve las secuencias necesarias
+   *  para que el emulador de VS Code muestre exactamente esa pantalla. */
+  render(snapshot: string): string {
+    if (!this.cols || !this.rows) return "";
+    const grid = this.blank();
+    const attrs = defaultAttrs();
+    let sgr = sgrOf(attrs);
+    let row = 0;
+    let col = 0;
+
+    const put = (ch: string) => {
+      if (row < 0 || row >= this.rows || col < 0 || col >= this.cols) return;
+      grid[row][col] = { ch, sgr };
+      col++;
+    };
+    const fill = (r0: number, c0: number, r1: number, c1: number) => {
+      for (let r = Math.max(0, r0); r <= Math.min(this.rows - 1, r1); r++) {
+        for (let c = Math.max(0, c0); c <= Math.min(this.cols - 1, c1); c++) {
+          grid[r][c] = { ...EMPTY };
+        }
+      }
+    };
+
+    let i = 0;
+    while (i < snapshot.length) {
+      const code = snapshot.charCodeAt(i);
+
+      if (code === 0x1b) {
+        const next = snapshot.charAt(i + 1);
+        if (next === "[") {
+          let j = i + 2;
+          while (j < snapshot.length && !/[A-Za-z@~]/.test(snapshot.charAt(j))) j++;
+          const final = snapshot.charAt(j);
+          // WezTerm usa notación con ':' para colores extendidos
+          // (p. ej. `\x1b[38:2::255:255:255m`), mezclada con ';' en el resto.
+          const params = snapshot.slice(i + 2, j)
+            .split(";")
+            .flatMap((group) => group.split(":"))
+            .filter((s) => s !== "")
+            .map((s) => Number(s));
+          const n = (x: number, d = 1) => params.length && Number.isFinite(params[x]) ? params[x] : d;
+          switch (final) {
+            case "m": applySgr(attrs, params); sgr = sgrOf(attrs); break;
+            case "H": case "f": row = n(0, 1) - 1; col = n(1, 1) - 1; break;
+            case "A": row = Math.max(0, row - n(0)); break;
+            case "B": row = Math.min(this.rows - 1, row + n(0)); break;
+            case "C": col = Math.min(this.cols - 1, col + n(0)); break;
+            case "D": col = Math.max(0, col - n(0)); break;
+            case "G": col = n(0, 1) - 1; break;
+            case "J": {
+              const p = n(0, 0);
+              if (p === 2 || p === 3) fill(0, 0, this.rows - 1, this.cols - 1);
+              else if (p === 0) fill(row, col, this.rows - 1, this.cols - 1);
+              else fill(0, 0, row, col);
+              break;
+            }
+            case "K": {
+              const p = n(0, 0);
+              if (p === 2) fill(row, 0, row, this.cols - 1);
+              else if (p === 0) fill(row, col, row, this.cols - 1);
+              else fill(row, 0, row, col);
+              break;
+            }
+          }
+          i = j + 1;
+          continue;
+        }
+        if (next === "]") {
+          // OSC: título, clipboard, hyperlinks… no afectan a la rejilla.
+          i += 2;
+          while (i < snapshot.length && snapshot.charCodeAt(i) !== 7) {
+            if (snapshot.charCodeAt(i) === 0x1b && snapshot.charAt(i + 1) === "\\") { i += 2; break; }
+            i++;
+          }
+          i++;
+          continue;
+        }
+        // Secuencias de selección de juego de caracteres: ESC ( B, ESC ) 0…
+        if ("()*+-./".includes(next)) { i += 3; }
+        else { i += 2; }
+        continue;
+      }
+      if (code === 13) { col = 0; i++; continue; }
+      if (code === 10) { row = Math.min(this.rows - 1, row + 1); i++; continue; }
+      if (code === 8) { col = Math.max(0, col - 1); i++; continue; }
+      if (code === 9) { col = Math.min(this.cols - 1, (Math.floor(col / 8) + 1) * 8); i++; continue; }
+      if (code < 0x20) { i++; continue; }
+
+      // Un carácter puede ocupar más de una unidad UTF-16.
+      const ch = snapshot.charAt(i);
+      const pair = ch.charCodeAt(0);
+      if (pair >= 0xd800 && pair <= 0xdbff && i + 1 < snapshot.length) {
+        const low = snapshot.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          put(ch + snapshot.charAt(i + 1));
+          i += 2;
+          continue;
+        }
+      }
+      put(ch);
+      i++;
+    }
+
+    const out: string[] = [];
+    let wrote = false;
+    for (let r = 0; r < this.rows; r++) {
+      let c = 0;
+      while (c < this.cols) {
+        const cell = grid[r][c];
+        const old = this.previous[r]?.[c];
+        if (cell.ch === old?.ch && cell.sgr === old?.sgr) { c++; continue; }
+        const runSgr = cell.sgr;
+        let text = "";
+        const start = c;
+        while (c < this.cols) {
+          const cur = grid[r][c];
+          const prev = this.previous[r]?.[c];
+          if (cur.sgr !== runSgr || (cur.ch === prev?.ch && cur.sgr === prev?.sgr)) break;
+          text += cur.ch;
+          c++;
+        }
+        out.push(`\x1b[${r + 1};${start + 1}H${runSgr}${text}`);
+        wrote = true;
+      }
+    }
+    this.previous = grid;
+    if (!wrote) return "";
+    // Guardar/restaurar el cursor evita que nuestro repintado mueva el del TUI.
+    return "\x1b[s\x1b[?25l" + out.join("") + "\x1b[0m\x1b[u\x1b[?25h";
+  }
+}

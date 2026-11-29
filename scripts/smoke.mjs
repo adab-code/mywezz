@@ -57,6 +57,15 @@ for (const needle of ["const THEME = ", "searchbar", "clipboardRead", "modifierB
   if (!html.includes(needle)) fail(`HTML sin "${needle}"`);
 }
 
+const { ScreenDiff } = await import(pathToFileURL(path.join(root, "out", "screen.js")).href);
+const screen = new ScreenDiff();
+screen.resize(10, 2);
+const frame1 = screen.render("\x1b[1;1H\x1b[31mHola\x1b[0m\r\n\x1b[2;1HMundo");
+const frame2 = screen.render("\x1b[1;1H\x1b[31mHola\x1b[0m\r\n\x1b[2;1HMundo!");
+if (!frame1.includes("\x1b[1;1H") || frame1.includes("\x1b[2J") || frame1.includes("\r\n")) fail("diff frame1 inválido");
+if (frame2.includes("Hola") || !frame2.includes("!")) fail("diff no es incremental: " + JSON.stringify(frame2));
+if (!frame2.includes("\x1b[2;6H")) fail("diff no posiciona la celda cambiada");
+
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 if (!pkg.contributes.terminal?.profiles?.some((p) => p.id === "weztermPane.profile")) fail("sin perfil de terminal");
 if (!pkg.contributes.viewsContainers?.activitybar?.some((v) => v.id === "weztermPane")) fail("sin contenedor en activity bar");

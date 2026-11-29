@@ -43,6 +43,7 @@ const fs = __importStar(require("fs"));
 const webview_1 = require("./webview");
 const config_1 = require("./config");
 const socket_1 = require("./socket");
+const screen_1 = require("./screen");
 class PaneItem extends vscode.TreeItem {
     info;
     constructor(info) {
@@ -130,6 +131,7 @@ class WezTermPty {
     scrollbackDone = false;
     pendingWrite;
     scrollbackTimeout;
+    screen = new screen_1.ScreenDiff();
     onDidWrite = this.writeEmitter.event;
     onDidClose = this.closeEmitter.event;
     constructor(bridge, wezterm, socket, command, attachPane) {
@@ -141,6 +143,7 @@ class WezTermPty {
     }
     open(initialDimensions) {
         this.dimensions = initialDimensions;
+        this.screen.resize(initialDimensions?.columns ?? 80, initialDimensions?.rows ?? 24);
         const env = { ...process.env };
         env.WEZTERM_PANE_EXE = this.wezterm;
         env.WEZTERM_PANE_POLL_MS = String(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30);
@@ -196,6 +199,7 @@ class WezTermPty {
     }
     setDimensions(dimensions) {
         this.dimensions = dimensions;
+        this.screen.resize(dimensions.columns, dimensions.rows);
         if (this.pane !== undefined) {
             this.send({ t: "resize", pane: this.pane, cols: dimensions.columns, rows: dimensions.rows });
         }
@@ -208,15 +212,13 @@ class WezTermPty {
     send(msg) {
         this.child?.stdin?.write(JSON.stringify(msg) + "\n");
     }
-    /** Una instantánea es un repintado completo: se borra la pantalla y se pinta.
-     *  El CRLF final se descarta para no desplazar la rejilla. */
+    /** Repintado diferencial: el bridge entrega la pantalla completa, pero solo
+     *  se escriben las celdas cambiadas. Nunca se borra la pantalla ni se envían
+     *  saltos de línea, para no romper TUI de pantalla completa (OpenCode/nvim). */
     emitSnapshot(data) {
-        const text = data
-            .replace(/\r?\n$/, "")
-            .split("\r\n")
-            .join("\n")
-            .replace(/\n/g, "\r\n");
-        this.writeEmitter.fire("\x1b[2J\x1b[H" + text);
+        const patch = this.screen.render(data);
+        if (patch)
+            this.writeEmitter.fire(patch);
     }
     flushPendingWrite() {
         this.scrollbackDone = true;
