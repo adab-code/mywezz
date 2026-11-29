@@ -31,11 +31,12 @@ Los keybindings/leader de la GUI de WezTerm **no** se disparan desde la CLI; se 
 secuencias de teclado directas al pane.
 
 **Redimensionado del panel:** al estirar o acortar el panel TERMINAL,
-`setDimensions` ajusta el pane del mux a las nuevas columnas/filas (`src/resize.ts`).
-Este WezTerm no puede fijar cols/rows de un pane sin hermanos, así que se crean dos
-panes auxiliares de 1 celda dentro de la misma pestaña y se mide/ajusta
-`adjust-pane-size` hasta que el pane principal coincide con el panel. Los panes
-auxiliares se ocultan de la vista/picker y se matan al cerrar el terminal.
+`setDimensions` ajusta la ventana del mux a las nuevas columnas/filas
+(`src/resize.ts`). WezTerm redimensiona sus panes con la ventana, así que no hay
+panes auxiliares: se mide la ventana, se calculan los píxeles objetivo y se
+corrige en bucle hasta que `cli list` devuelve exactamente `cols x rows`. La
+ventana del mux queda **oculta** y fuera de pantalla; solo se ve el panel de
+VS Code. El ajuste tiene debounce para no saturar la CLI al arrastrar el panel.
 
 ## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
 

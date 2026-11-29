@@ -67,10 +67,9 @@ if (frame2.includes("Hola") || !frame2.includes("!")) fail("diff no es increment
 if (!frame2.includes("\x1b[2;6H")) fail("diff no posiciona la celda cambiada");
 
 const resize = await import(pathToFileURL(path.join(root, "out", "resize.js")).href);
-for (const name of ["resizeMuxPane", "killSizeHelpers", "muxPaneSize", "setResizeLogger"]) {
+for (const name of ["resizeMuxWindow", "firstPaneSize", "cliRaw", "setResizeLogger"]) {
   if (typeof resize[name] !== "function") fail(`resize.js sin ${name}`);
 }
-if (!(resize.helperPaneIds instanceof Set)) fail("resize.js sin conjunto de helpers");
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 if (!pkg.contributes.terminal?.profiles?.some((p) => p.id === "weztermPane.profile")) fail("sin perfil de terminal");

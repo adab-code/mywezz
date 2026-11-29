@@ -6,13 +6,7 @@ import { openCanvas } from "./webview";
 import { readWezTermConfig } from "./config";
 import { resolveWezTermSocket } from "./socket";
 import { ScreenDiff } from "./screen";
-import {
-  SizeHelpers,
-  helperPaneIds,
-  killSizeHelpers,
-  resizeMuxPane,
-  setResizeLogger,
-} from "./resize";
+import { resizeMuxWindow, setResizeLogger } from "./resize";
 
 export interface PaneInfo {
   pane: number;
@@ -103,7 +97,6 @@ type BridgeEvent =
 
 let lastPane: number | undefined;
 let outputChannel: vscode.OutputChannel;
-const activePtys = new Set<WezTermPty>();
 
 class WezTermPty implements vscode.Pseudoterminal {
   private writeEmitter = new vscode.EventEmitter<string>();
@@ -117,7 +110,7 @@ class WezTermPty implements vscode.Pseudoterminal {
   private pendingWrite: string | undefined;
   private scrollbackTimeout: NodeJS.Timeout | undefined;
   private screen = new ScreenDiff();
-  private sizeHelpers: SizeHelpers = {};
+  private resizeTimer: NodeJS.Timeout | undefined;
   private sizeChain: Promise<void> = Promise.resolve();
 
   onDidWrite = this.writeEmitter.event;
@@ -129,9 +122,7 @@ class WezTermPty implements vscode.Pseudoterminal {
     private socket: string,
     private command: { cwd?: string; shell?: string; args?: string[] } | undefined,
     private attachPane?: number
-  ) {
-    activePtys.add(this);
-  }
+  ) {}
 
   open(initialDimensions: vscode.TerminalDimensions | undefined): void {
     this.dimensions = initialDimensions;
@@ -177,14 +168,12 @@ class WezTermPty implements vscode.Pseudoterminal {
     }
   }
 
-  disposeHelpers(): void {
-    void killSizeHelpers(this.wezterm, this.socket, this.sizeHelpers);
-  }
-
   close(): void {
     this.disposed = true;
-    activePtys.delete(this);
-    this.disposeHelpers();
+    if (this.resizeTimer) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = undefined;
+    }
     if (this.scrollbackTimeout) {
       clearTimeout(this.scrollbackTimeout);
       this.scrollbackTimeout = undefined;
@@ -205,16 +194,19 @@ class WezTermPty implements vscode.Pseudoterminal {
     this.queueResize();
   }
 
-  /** El mux headless no redimensiona panes únicos; se encola el ajuste con
-   *  panes auxiliares para que el TUI vea exactamente el tamaño del panel. */
+  /** La ventana del mux es compartida por todas las pestañas; se redimensiona
+   *  con debounce para no saturar `wezterm cli` mientras se arrastra el panel. */
   private queueResize(): void {
     if (this.pane === undefined || !this.dimensions || this.disposed) return;
-    const pane = this.pane;
+    if (this.resizeTimer) clearTimeout(this.resizeTimer);
     const cols = this.dimensions.columns;
     const rows = this.dimensions.rows;
-    this.sizeChain = this.sizeChain
-      .then(() => resizeMuxPane(this.wezterm, this.socket, pane, cols, rows, this.sizeHelpers))
-      .catch((err) => outputChannel.appendLine(`[resize] ${String(err)}`));
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = undefined;
+      this.sizeChain = this.sizeChain
+        .then(() => resizeMuxWindow(this.wezterm, this.socket, cols, rows))
+        .catch((err) => outputChannel.appendLine(`[resize] ${String(err)}`));
+    }, 120);
   }
 
   handleInput(data: string): void {
@@ -291,7 +283,6 @@ class WezTermPty implements vscode.Pseudoterminal {
           }
           break;
         case "closed":
-          this.disposeHelpers();
           this.closeEmitter.fire(evt.code);
           break;
         case "error":
@@ -358,7 +349,7 @@ export function listPanes(wezterm: string, socket: string): Promise<PaneInfo[]> 
           title: parts.slice(5, -1).join(" "),
           cwd: parts[parts.length - 1],
         }];
-      }).filter((p) => Number.isFinite(p.pane) && !helperPaneIds.has(p.pane));
+      }).filter((p) => Number.isFinite(p.pane));
       finish(panes);
     });
   });
@@ -553,7 +544,4 @@ export function activate(ext: vscode.ExtensionContext): void {
   );
 }
 
-export function deactivate(): void {
-  for (const pty of activePtys) pty.disposeHelpers();
-  activePtys.clear();
-}
+export function deactivate(): void {}

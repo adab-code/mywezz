@@ -1,15 +1,10 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.helperPaneIds = void 0;
 exports.setResizeLogger = setResizeLogger;
 exports.cliRaw = cliRaw;
-exports.muxPaneSize = muxPaneSize;
-exports.resizeMuxPane = resizeMuxPane;
-exports.killSizeHelpers = killSizeHelpers;
+exports.firstPaneSize = firstPaneSize;
+exports.resizeMuxWindow = resizeMuxWindow;
 const child_process_1 = require("child_process");
-/** Panes auxiliares creados en la misma pestaña del mux para poder ajustar el
- *  tamaño del pane principal. Se excluyen de la vista de panes y del picker. */
-exports.helperPaneIds = new Set();
 let log = () => undefined;
 const lastWarning = new Map();
 function setResizeLogger(fn) {
@@ -29,6 +24,7 @@ function cliRaw(wezterm, socket, args) {
         const child = (0, child_process_1.spawn)(wezterm, ["cli", "--prefer-mux", "--no-auto-start", ...args], {
             env,
             stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
         });
         let stdout = "";
         let done = false;
@@ -48,91 +44,136 @@ function cliRaw(wezterm, socket, args) {
         child.on("exit", finish);
     });
 }
-async function muxPaneSize(wezterm, socket, pane) {
+/** Tamaño en celdas de cualquier pane del mux. Todas las pestañas comparten la
+ *  misma ventana, así que basta con leer la primera fila de `cli list`. */
+async function firstPaneSize(wezterm, socket) {
     const out = await cliRaw(wezterm, socket, ["list"]);
     for (const line of out.split(/\r?\n/)) {
         const parts = line.trim().split(/\s+/);
-        if (Number(parts[2]) !== pane)
+        if (parts.length < 5 || !/^\d+$/.test(parts[2] ?? ""))
             continue;
         const size = (parts[4] ?? "").split("x");
         const cols = Number(size[0]);
         const rows = Number(size[1]);
-        if (Number.isFinite(cols) && Number.isFinite(rows))
+        if (Number.isFinite(cols) && Number.isFinite(rows) && cols > 0 && rows > 0) {
             return { cols, rows };
+        }
     }
     return undefined;
 }
-async function createHelper(wezterm, socket, pane, direction) {
-    // `--cells 1` deja el pane principal casi a tamaño completo; el ajuste
-    // posterior solo tiene que compensar celdas, no reconstruir el layout.
-    const out = await cliRaw(wezterm, socket, [
-        "split-pane",
-        "--pane-id",
-        String(pane),
-        direction,
-        "--cells",
-        "1",
-        "cmd.exe",
-        "/c",
-        "ping -t 127.0.0.1 >nul",
-    ]);
-    const id = Number(out.trim().split(/\r?\n/)[0]);
-    if (!Number.isFinite(id))
-        return undefined;
-    exports.helperPaneIds.add(id);
-    return id;
+/** Localiza y (opcionalmente) redimensiona la ventana oculta del muxWezTerm.
+ *  Se usa PowerShell porque Node no expone user32.dll. La ventana se oculta
+ *  siempre: el usuario solo ve el panel TERMINAL de VS Code. */
+const PS_WINDOW = String.raw `
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class WzWin {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int ht, bool repaint);
+  public struct RECT { public int Left, Top, Right, Bottom; }
+  public static IntPtr Find(uint target) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint p; GetWindowThreadProcessId(h, out p);
+      if (target != 0 && p != target) return true;
+      var c = new StringBuilder(256);
+      GetClassName(h, c, c.Capacity);
+      if (c.ToString() == "org.wezfurlong.wezterm") found = h;
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
 }
-/** Ajusta el pane del mux a las dimensiones del panel de VS Code.
+"@
+$pidWz = 0
+if ($env:WZ_PID -match '^\d+$') { $pidWz = [uint32]$env:WZ_PID }
+$h = [WzWin]::Find($pidWz)
+if ($h -eq [IntPtr]::Zero) { Write-Output 'NONE'; exit 1 }
+[void][WzWin]::ShowWindow($h, 0)
+$r = New-Object WzWin+RECT
+[void][WzWin]::GetWindowRect($h, [ref]$r)
+if ($env:WZ_MOVE -eq '1') {
+  [void][WzWin]::MoveWindow($h, $r.Left, $r.Top, [int]$env:WZ_W, [int]$env:WZ_H, $true)
+  Start-Sleep -Milliseconds 200
+  [void][WzWin]::GetWindowRect($h, [ref]$r)
+}
+Write-Output "$($r.Left),$($r.Top),$($r.Right - $r.Left),$($r.Bottom - $r.Top)"
+`;
+function windowRect(pid, move) {
+    const env = {
+        ...process.env,
+        WZ_PID: pid ? String(pid) : "",
+        WZ_MOVE: move ? "1" : "0",
+        WZ_W: String(move?.w ?? 0),
+        WZ_H: String(move?.h ?? 0),
+    };
+    try {
+        const r = (0, child_process_1.spawnSync)("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", PS_WINDOW], { env, encoding: "utf8", timeout: 10000, windowsHide: true });
+        if (r.status !== 0)
+            return undefined;
+        const line = (r.stdout ?? "").trim().split(/\r?\n/).pop() ?? "";
+        const nums = line.split(",").map(Number);
+        if (nums.length !== 4 || nums.some((n) => !Number.isFinite(n)))
+            return undefined;
+        return { x: nums[0], y: nums[1], w: nums[2], h: nums[3] };
+    }
+    catch {
+        return undefined;
+    }
+}
+function pidFromSocket(socket) {
+    const m = /gui-sock-(\d+)/i.exec(socket);
+    return m ? Number(m[1]) : undefined;
+}
+/** Ajusta la ventana del mux al tamaño del panel de VS Code.
  *
- *  Este WezTerm no permite fijar cols/rows de un pane sin hermanos, así que se
- *  crean dos panes auxiliares de 1 celda (derecha y abajo) y se usa
- *  `adjust-pane-size` de forma iterativa, midiendo después de cada cambio. */
-async function resizeMuxPane(wezterm, socket, pane, cols, rows, helpers) {
-    const paneId = String(pane);
-    if (!(await muxPaneSize(wezterm, socket, pane)))
+ *  WezTerm redimensiona los panes con la ventana, así que no hacen falta panes
+ *  auxiliares: se mide la ventana, se calculan los píxeles objetivo y se
+ *  corrige en bucle hasta que `cli list` devuelve exactamente cols x rows.
+ *  La ventana queda oculta y fuera de pantalla; solo se ve el panel de VS Code. */
+async function resizeMuxWindow(wezterm, socket, cols, rows) {
+    const pid = pidFromSocket(socket);
+    const initial = await firstPaneSize(wezterm, socket);
+    if (!initial)
         return;
-    if (helpers.right === undefined) {
-        helpers.right = await createHelper(wezterm, socket, pane, "--right");
+    // Siempre ocultamos la ventana, incluso si el tamaño ya coincide.
+    const currentRect = windowRect(pid);
+    if (!currentRect) {
+        warn("window", "[resize] no se encontró la ventana del mux de WezTerm");
+        return;
     }
-    if (helpers.bottom === undefined) {
-        helpers.bottom = await createHelper(wezterm, socket, pane, "--bottom");
-    }
+    if (initial.cols === cols && initial.rows === rows)
+        return;
+    let w = Math.max(200, Math.round((currentRect.w * cols) / initial.cols));
+    let h = Math.max(200, Math.round((currentRect.h * rows) / initial.rows));
     for (let attempt = 0; attempt < 4; attempt++) {
-        const size = await muxPaneSize(wezterm, socket, pane);
+        const moved = windowRect(pid, { w, h });
+        if (!moved)
+            return;
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        const size = await firstPaneSize(wezterm, socket);
         if (!size)
+            return;
+        if (size.cols === cols && size.rows === rows)
             return;
         const dc = cols - size.cols;
         const dr = rows - size.rows;
-        if (dc === 0 && dr === 0)
-            return;
-        if (dc !== 0) {
-            await cliRaw(wezterm, socket, [
-                "adjust-pane-size", "--pane-id", paneId,
-                dc > 0 ? "Right" : "Left", "--amount", String(Math.abs(dc)),
-            ]);
-        }
-        if (dr !== 0) {
-            await cliRaw(wezterm, socket, [
-                "adjust-pane-size", "--pane-id", paneId,
-                dr > 0 ? "Down" : "Up", "--amount", String(Math.abs(dr)),
-            ]);
-        }
+        const nextW = w + Math.round((dc * moved.w) / Math.max(1, size.cols));
+        const nextH = h + Math.round((dr * moved.h) / Math.max(1, size.rows));
+        if (nextW === w && nextH === h)
+            break; // WezTerm limitó el tamaño de ventana
+        w = nextW;
+        h = nextH;
     }
-    const final = await muxPaneSize(wezterm, socket, pane);
+    const final = await firstPaneSize(wezterm, socket);
     if (final && (final.cols !== cols || final.rows !== rows)) {
-        warn(`size-${pane}`, `[resize] pane ${pane}: ${final.cols}x${final.rows} (solicitado ${cols}x${rows}; límite del mux)`);
+        warn(`size-${cols}x${rows}`, `[resize] mux ${final.cols}x${final.rows} (panel ${cols}x${rows}; límite de ventana)`);
     }
-    else if (final) {
-        lastWarning.delete(`size-${pane}`);
-    }
-}
-async function killSizeHelpers(wezterm, socket, helpers) {
-    for (const id of [helpers.bottom, helpers.right]) {
-        if (id === undefined)
-            continue;
-        await cliRaw(wezterm, socket, ["kill-pane", "--pane-id", String(id)]);
-        exports.helperPaneIds.delete(id);
-    }
-    helpers.right = undefined;
-    helpers.bottom = undefined;
 }

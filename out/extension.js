@@ -116,7 +116,6 @@ class PaneTreeProvider {
 }
 let lastPane;
 let outputChannel;
-const activePtys = new Set();
 class WezTermPty {
     bridge;
     wezterm;
@@ -134,7 +133,7 @@ class WezTermPty {
     pendingWrite;
     scrollbackTimeout;
     screen = new screen_1.ScreenDiff();
-    sizeHelpers = {};
+    resizeTimer;
     sizeChain = Promise.resolve();
     onDidWrite = this.writeEmitter.event;
     onDidClose = this.closeEmitter.event;
@@ -144,7 +143,6 @@ class WezTermPty {
         this.socket = socket;
         this.command = command;
         this.attachPane = attachPane;
-        activePtys.add(this);
     }
     open(initialDimensions) {
         this.dimensions = initialDimensions;
@@ -186,13 +184,12 @@ class WezTermPty {
             });
         }
     }
-    disposeHelpers() {
-        void (0, resize_1.killSizeHelpers)(this.wezterm, this.socket, this.sizeHelpers);
-    }
     close() {
         this.disposed = true;
-        activePtys.delete(this);
-        this.disposeHelpers();
+        if (this.resizeTimer) {
+            clearTimeout(this.resizeTimer);
+            this.resizeTimer = undefined;
+        }
         if (this.scrollbackTimeout) {
             clearTimeout(this.scrollbackTimeout);
             this.scrollbackTimeout = undefined;
@@ -212,17 +209,21 @@ class WezTermPty {
         this.screen.resize(dimensions.columns, dimensions.rows);
         this.queueResize();
     }
-    /** El mux headless no redimensiona panes únicos; se encola el ajuste con
-     *  panes auxiliares para que el TUI vea exactamente el tamaño del panel. */
+    /** La ventana del mux es compartida por todas las pestañas; se redimensiona
+     *  con debounce para no saturar `wezterm cli` mientras se arrastra el panel. */
     queueResize() {
         if (this.pane === undefined || !this.dimensions || this.disposed)
             return;
-        const pane = this.pane;
+        if (this.resizeTimer)
+            clearTimeout(this.resizeTimer);
         const cols = this.dimensions.columns;
         const rows = this.dimensions.rows;
-        this.sizeChain = this.sizeChain
-            .then(() => (0, resize_1.resizeMuxPane)(this.wezterm, this.socket, pane, cols, rows, this.sizeHelpers))
-            .catch((err) => outputChannel.appendLine(`[resize] ${String(err)}`));
+        this.resizeTimer = setTimeout(() => {
+            this.resizeTimer = undefined;
+            this.sizeChain = this.sizeChain
+                .then(() => (0, resize_1.resizeMuxWindow)(this.wezterm, this.socket, cols, rows))
+                .catch((err) => outputChannel.appendLine(`[resize] ${String(err)}`));
+        }, 120);
     }
     handleInput(data) {
         if (this.pane !== undefined) {
@@ -296,7 +297,6 @@ class WezTermPty {
                     }
                     break;
                 case "closed":
-                    this.disposeHelpers();
                     this.closeEmitter.fire(evt.code);
                     break;
                 case "error":
@@ -355,7 +355,7 @@ function listPanes(wezterm, socket) {
                         title: parts.slice(5, -1).join(" "),
                         cwd: parts[parts.length - 1],
                     }];
-            }).filter((p) => Number.isFinite(p.pane) && !resize_1.helperPaneIds.has(p.pane));
+            }).filter((p) => Number.isFinite(p.pane));
             finish(panes);
         });
     });
@@ -478,8 +478,4 @@ function activate(ext) {
         }
     }));
 }
-function deactivate() {
-    for (const pty of activePtys)
-        pty.disposeHelpers();
-    activePtys.clear();
-}
+function deactivate() { }
