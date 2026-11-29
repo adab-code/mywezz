@@ -68,7 +68,15 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
     let lastSnapshotAt = 0;
     let snapshotPending = false;
     let fallbackTimer;
+    let earlyInput = "";
     const post = (msg) => panel.webview.postMessage(msg);
+    // Fallback mientras el proxy arranca: `--no-paste` evita que OpenCode/nvim
+    // reciban las teclas como un pegado y no las dibujen.
+    const sendTextFallback = (target, data) => {
+        const child = (0, child_process_1.spawn)(wezterm, ["cli", "--prefer-mux", "--no-auto-start", "send-text",
+            "--pane-id", String(target), "--no-paste", "--", data], { env, stdio: "ignore", windowsHide: true });
+        child.on("error", () => undefined);
+    };
     // Instantánea bajo demanda: sustituye el `get-text` periódico por una
     // llamada cada vez que el mux notifica un cambio de render.
     const snapshot = () => {
@@ -108,6 +116,12 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
             if (evt.t === "ready" && evt.pane !== undefined) {
                 pane = evt.pane;
                 post({ t: "ready", pane });
+                if (earlyInput) {
+                    const data = earlyInput;
+                    earlyInput = "";
+                    if (!(link?.ready && link.write(pane, data)))
+                        sendTextFallback(pane, data);
+                }
                 if (socket && !link) {
                     link = new muxlink_1.MuxLink(wezterm, socket, snapshot);
                     snapshot();
@@ -174,9 +188,12 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
                 }
                 break;
             case "input":
-                if (pane !== undefined && !(link?.ready && link.write(pane, msg.data))) {
-                    child?.stdin?.write(JSON.stringify({ t: "input", pane, data: msg.data }) + "\n");
+                if (pane === undefined) {
+                    earlyInput += msg.data;
+                    break;
                 }
+                if (!(link?.ready && link.write(pane, msg.data)))
+                    sendTextFallback(pane, msg.data);
                 break;
             case "resize":
                 if (pane !== undefined) {

@@ -54,8 +54,21 @@ export function openCanvas(
   let lastSnapshotAt = 0;
   let snapshotPending = false;
   let fallbackTimer: NodeJS.Timeout | undefined;
+  let earlyInput = "";
 
   const post = (msg: unknown) => panel.webview.postMessage(msg);
+
+  // Fallback mientras el proxy arranca: `--no-paste` evita que OpenCode/nvim
+  // reciban las teclas como un pegado y no las dibujen.
+  const sendTextFallback = (target: number, data: string) => {
+    const child = spawn(
+      wezterm,
+      ["cli", "--prefer-mux", "--no-auto-start", "send-text",
+       "--pane-id", String(target), "--no-paste", "--", data],
+      { env, stdio: "ignore", windowsHide: true }
+    );
+    child.on("error", () => undefined);
+  };
 
   // Instantánea bajo demanda: sustituye el `get-text` periódico por una
   // llamada cada vez que el mux notifica un cambio de render.
@@ -98,6 +111,11 @@ export function openCanvas(
       if (evt.t === "ready" && evt.pane !== undefined) {
         pane = evt.pane;
         post({ t: "ready", pane });
+        if (earlyInput) {
+          const data = earlyInput;
+          earlyInput = "";
+          if (!(link?.ready && link.write(pane, data))) sendTextFallback(pane, data);
+        }
         if (socket && !link) {
           link = new MuxLink(wezterm, socket, snapshot);
           snapshot();
@@ -164,11 +182,11 @@ export function openCanvas(
         }
         break;
       case "input":
-        if (pane !== undefined && !(link?.ready && link.write(pane, msg.data))) {
-          child?.stdin?.write(
-            JSON.stringify({ t: "input", pane, data: msg.data }) + "\n"
-          );
+        if (pane === undefined) {
+          earlyInput += msg.data;
+          break;
         }
+        if (!(link?.ready && link.write(pane, msg.data))) sendTextFallback(pane, msg.data);
         break;
       case "resize":
         if (pane !== undefined) {

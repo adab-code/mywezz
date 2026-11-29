@@ -133,6 +133,7 @@ class WezTermPty {
     scrollbackDone = false;
     pendingWrite;
     pendingInput = "";
+    earlyInput = "";
     inputTimer;
     scrollbackTimeout;
     perfSnapshots = 0;
@@ -169,6 +170,11 @@ class WezTermPty {
         // para crear la pestaña cuando el bridge no pasa un programa explícito; el
         // pane 0 del servidor es estable y siempre existe.
         env.WEZTERM_PANE = "0";
+        // Abrimos el proxy antes que el bridge para que las primeras teclas ya
+        // vayan por el socket, sin fase de fallback con bracketed paste.
+        if (this.attachPane === undefined && !this.link) {
+            this.link = new muxlink_1.MuxLink(this.wezterm, this.socket, () => this.snapshot());
+        }
         this.child = (0, child_process_1.spawn)(this.bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
         this.child.stdout?.on("data", (chunk) => this.onBridgeData(chunk));
         this.child.stderr?.on("data", (chunk) => {
@@ -221,6 +227,7 @@ class WezTermPty {
             this.inputTimer = undefined;
         }
         this.pendingInput = "";
+        this.earlyInput = "";
         if (this.pane !== undefined) {
             this.send({ t: "kill", pane: this.pane });
             void (0, resize_1.releasePaneHelpers)(this.wezterm, this.socket, this.pane).catch((err) => outputChannel.appendLine(`[helpers] ${String(err)}`));
@@ -263,29 +270,41 @@ class WezTermPty {
         }, 120);
     }
     handleInput(data) {
-        if (this.pane === undefined)
+        // VS Code puede entregar teclas antes de que el bridge anuncie `ready`.
+        // Guardarlas evita perder lo primero que se escribe al abrir el perfil.
+        if (this.pane === undefined) {
+            this.earlyInput += data;
             return;
+        }
         if (this.link?.ready && this.link.write(this.pane, data))
             return;
-        // Fallback: cada `input` del bridge lanza un `wezterm cli send-text`.
+        // Fallback directo a la CLI: `--no-paste` es imprescindible para TUI como
+        // OpenCode, que activa bracketed paste y dejaría de mostrar las teclas.
         // Las teclas de control van directas; el texto normal se agrupa.
         if (/[\r\n\t\u0000-\u0003\u0007\u000b\u000c\u001b\u007f]/.test(data)) {
             this.flushInput();
-            this.send({ t: "input", pane: this.pane, data });
+            this.sendTextFallback(this.pane, data);
             return;
         }
         this.pendingInput += data;
         if (!this.inputTimer)
             this.inputTimer = setTimeout(() => this.flushInput(), 8);
     }
+    sendTextFallback(pane, data) {
+        const env = { ...process.env, WEZTERM_UNIX_SOCKET: this.socket, WEZTERM_PANE: "0" };
+        const child = (0, child_process_1.spawn)(this.wezterm, ["cli", "--prefer-mux", "--no-auto-start", "send-text",
+            "--pane-id", String(pane), "--no-paste", "--", data], { env, stdio: "ignore", windowsHide: true });
+        child.on("error", () => undefined);
+    }
     flushInput() {
         if (this.inputTimer) {
             clearTimeout(this.inputTimer);
             this.inputTimer = undefined;
         }
-        if (this.pendingInput && this.pane !== undefined &&
-            !(this.link?.ready && this.link.write(this.pane, this.pendingInput))) {
-            this.send({ t: "input", pane: this.pane, data: this.pendingInput });
+        if (this.pendingInput && this.pane !== undefined) {
+            if (!(this.link?.ready && this.link.write(this.pane, this.pendingInput))) {
+                this.sendTextFallback(this.pane, this.pendingInput);
+            }
         }
         this.pendingInput = "";
     }
@@ -366,19 +385,30 @@ class WezTermPty {
                     this.pane = evt.pane;
                     lastPane = evt.pane;
                     this.queueResize();
-                    if (this.attachPane === undefined && !this.link) {
-                        this.link = new muxlink_1.MuxLink(this.wezterm, this.socket, () => this.snapshot());
-                        this.snapshot();
-                        const pollMs = Math.max(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30, 30);
-                        this.fallbackTimer = setInterval(() => {
-                            if (this.disposed || this.pane === undefined)
-                                return;
-                            // Mientras el enlace esté vivo y haya pintado hace poco, no
-                            // lanzamos get-text. Si el proxy muere, esto recupera el refresco.
-                            if (this.link?.ready && Date.now() - this.lastSnapshotAt < 250)
-                                return;
+                    if (this.attachPane === undefined) {
+                        // El enlace ya puede existir desde open(); el watchdog se monta
+                        // aquí, cuando por fin conocemos el pane, y una sola vez.
+                        if (!this.link) {
+                            this.link = new muxlink_1.MuxLink(this.wezterm, this.socket, () => this.snapshot());
+                        }
+                        if (!this.fallbackTimer) {
                             this.snapshot();
-                        }, pollMs);
+                            const pollMs = Math.max(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30, 30);
+                            this.fallbackTimer = setInterval(() => {
+                                if (this.disposed || this.pane === undefined)
+                                    return;
+                                // Mientras el enlace esté vivo y haya pintado hace poco, no
+                                // lanzamos get-text. Si el proxy muere, recupera el refresco.
+                                if (this.link?.ready && Date.now() - this.lastSnapshotAt < 250)
+                                    return;
+                                this.snapshot();
+                            }, pollMs);
+                        }
+                    }
+                    if (this.earlyInput) {
+                        const data = this.earlyInput;
+                        this.earlyInput = "";
+                        this.handleInput(data);
                     }
                     if (this.attachPane !== undefined && !this.scrollbackDone) {
                         // Al enganchar, pintamos primero la historia y luego la pantalla.

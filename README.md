@@ -110,7 +110,10 @@ protocolo del mux directamente:
   instantánea `get-text --escapes` cuando el pane cambia, con coalescencia de
   8 ms. El bridge queda como respaldo y un watchdog garantiza el primer
   repintado y la recuperación si el proxy muere: **no hay un `get-text` por
-  frame**. El input por CLI sigue como fallback.
+  frame**. El fallback por CLI usa `send-text --no-paste`, para que OpenCode y
+  nvim reciban las teclas como teclas y no como un pegado invisible.
+- El enlace se abre antes que el bridge y las teclas tecleadas antes de recibir
+  `ready` se encolan: no se pierde lo primero que escribes al abrir el perfil.
 - El proxy usa una config Lua mínima generada en `%TEMP%` que apunta al socket
   privado `mywezz.sock`; no toca la GUI del usuario.
 

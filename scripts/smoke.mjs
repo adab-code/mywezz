@@ -100,8 +100,16 @@ if (!extSrc.includes("flushInput()") || !extSrc.includes("pendingInput")) {
 if (!extSrc.includes("new MuxLink") || !extSrc.includes("private snapshot()")) {
   fail("extension.ts no usa el enlace persistente al mux");
 }
+// OpenCode/nvim activan bracketed paste: sin --no-paste el texto tecleado
+// llega como pegado y no se dibuja. Las teclas previas a `ready` se guardan.
+for (const needle of ['"--no-paste"', "earlyInput"]) {
+  if (!extSrc.includes(needle)) fail(`extension.ts sin "${needle}"`);
+}
 const webviewSrc = fs.readFileSync(path.join(root, "src", "webview.ts"), "utf8");
 if (!webviewSrc.includes('env.WEZTERM_PANE = "0"')) fail("webview.ts no fija el pane de origen del mux headless");
+for (const needle of ['"--no-paste"', "earlyInput"]) {
+  if (!webviewSrc.includes(needle)) fail(`webview.ts sin "${needle}"`);
+}
 for (const needle of ["bufferSubData", "hashRow", "sendInput", "globalStateKey"]) {
   if (!webviewSrc.includes(needle)) fail(`webview.ts sin ${needle}`);
 }
