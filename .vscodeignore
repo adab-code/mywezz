@@ -1,0 +1,16 @@
+# Solo el instalable: código compilado, binario del bridge y WASM.
+# El árbol completo de WezTerm (719 MB) y las fuentes no se instalan.
+.git/**
+.gitignore
+.vscode/**
+node_modules/**
+tsconfig.json
+src/**
+scripts/**
+bridge/src/**
+bridge/target/**
+bridge/Cargo.lock
+bridge/Cargo.toml
+wasm-src/**
+*.log
+*.map

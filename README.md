@@ -2,6 +2,18 @@
 
 Dos formas de usar sesiones reales de WezTerm dentro de VS Code, sin ventana externa.
 
+## Instalación
+
+```powershell
+code --install-extension wezterm-pane-0.1.1.vsix --force
+```
+
+El VSIX incluye solo lo necesario (1,4 MB): JS compilado, `wezterm-bridge.exe`
+y el core WASM. No incluye el árbol de fuentes de WezTerm (719 MB). Tras
+recargar VS Code, el perfil «WezTerm (mux)» aparece en el desplegable del
+panel TERMINAL, igual que aparece Git Bash al instalar Git. Requiere WezTerm
+instalado con el instalador oficial (`wezterm.exe` y `wezterm-mux-server.exe`).
+
 ## Integración «como Git» en la UI
 
 - **Perfil `WezTerm (mux)`** en el desplegable del panel TERMINAL: botón `+` →

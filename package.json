@@ -2,10 +2,14 @@
   "name": "wezterm-pane",
   "displayName": "WezTerm Pane for VS Code",
   "description": "Real WezTerm sessions inside the VS Code integrated terminal, via the WezTerm mux protocol.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "local",
   "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git@github.com:adab-code/mywezz.git"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
