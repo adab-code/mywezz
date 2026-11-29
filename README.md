@@ -107,9 +107,10 @@ protocolo del mux directamente:
 - `WriteToPane` (PDU 9) envía el teclado por el socket, sin lanzar
   `wezterm.exe cli send-text` por cada tecla.
 - Las notificaciones `GetPaneRenderChangesResponse` (PDU 25) disparan una
-  instantánea `get-text --escapes` cuando el pane cambia. El sondeo normal del
-  bridge se mantiene activo como base: si el proxy no arranca, el terminal
-  **nunca queda en blanco**. El input por CLI sigue como fallback.
+  instantánea `get-text --escapes` cuando el pane cambia, con coalescencia de
+  8 ms. El bridge queda como respaldo y un watchdog garantiza el primer
+  repintado y la recuperación si el proxy muere: **no hay un `get-text` por
+  frame**. El input por CLI sigue como fallback.
 - El proxy usa una config Lua mínima generada en `%TEMP%` que apunta al socket
   privado `mywezz.sock`; no toca la GUI del usuario.
 

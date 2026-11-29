@@ -37,9 +37,8 @@ export function openCanvas(
 
   const env = { ...process.env };
   env.WEZTERM_PANE_EXE = wezterm;
-  // Se mantiene el sondeo del bridge como base; el enlace persistente solo
-  // acelera los snapshots, no es el único camino de renderizado.
-  env.WEZTERM_PANE_POLL_MS = String(pollMs);
+  // El bridge es solo respaldo; el refresco real va por el enlace persistente.
+  env.WEZTERM_PANE_POLL_MS = "60000";
   if (socket) env.WEZTERM_UNIX_SOCKET = socket;
   else delete env.WEZTERM_UNIX_SOCKET;
   // El mux headless no tiene pane enfocado: la CLI usa el pane 0 como origen.
@@ -52,7 +51,9 @@ export function openCanvas(
   let readBuffer = "";
   let link: MuxLink | undefined;
   let lastSnapshot = "";
+  let lastSnapshotAt = 0;
   let snapshotPending = false;
+  let fallbackTimer: NodeJS.Timeout | undefined;
 
   const post = (msg: unknown) => panel.webview.postMessage(msg);
 
@@ -75,6 +76,7 @@ export function openCanvas(
       const text = out.toString("utf8").replace(/[\r\n]+$/, "");
       if (text && text !== lastSnapshot) {
         lastSnapshot = text;
+        lastSnapshotAt = Date.now();
         post({ t: "write", data: text });
       }
     });
@@ -99,6 +101,11 @@ export function openCanvas(
         if (socket && !link) {
           link = new MuxLink(wezterm, socket, snapshot);
           snapshot();
+          fallbackTimer = setInterval(() => {
+            if (pane === undefined) return;
+            if (link?.ready && Date.now() - lastSnapshotAt < 250) return;
+            snapshot();
+          }, Math.max(pollMs, 30));
         }
         // El bridge intenta el resize nada más crear el pane, cuando todavía
         // no tiene hermanos. Con los auxiliares en sitio pedimos un segundo
@@ -118,6 +125,7 @@ export function openCanvas(
           pendingScrollback = undefined;
         }
       } else if (evt.t === "write" && evt.data !== undefined) {
+        if (link?.ready && Date.now() - lastSnapshotAt < 250) break;
         post({ t: "write", data: evt.data });
       } else if (evt.t === "scrollback" && evt.data !== undefined) {
         post({ t: "scrollback", pane: evt.pane, data: evt.data });
@@ -212,6 +220,7 @@ export function openCanvas(
   });
 
   panel.onDidDispose(() => {
+    if (fallbackTimer) clearInterval(fallbackTimer);
     link?.dispose();
     if (pane !== undefined) {
       child?.stdin?.write(JSON.stringify({ t: "kill", pane }) + "\n");

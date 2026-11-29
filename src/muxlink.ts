@@ -152,7 +152,7 @@ export class MuxLink {
   private signalChange(): void {
     const now = Date.now();
     if (this.changeTimer) return;
-    const wait = Math.max(0, 24 - (now - this.lastChange));
+    const wait = Math.max(0, 8 - (now - this.lastChange));
     this.changeTimer = setTimeout(() => {
       this.changeTimer = undefined;
       this.lastChange = Date.now();

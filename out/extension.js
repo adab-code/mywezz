@@ -142,7 +142,9 @@ class WezTermPty {
     sizeChain = Promise.resolve();
     link;
     lastSnapshot = "";
+    lastSnapshotAt = 0;
     snapshotPending = false;
+    fallbackTimer;
     onDidWrite = this.writeEmitter.event;
     onDidClose = this.closeEmitter.event;
     constructor(bridge, wezterm, socket, command, attachPane) {
@@ -157,10 +159,10 @@ class WezTermPty {
         this.screen.resize(initialDimensions?.columns ?? 80, initialDimensions?.rows ?? 24);
         const env = { ...process.env };
         env.WEZTERM_PANE_EXE = this.wezterm;
-        // El sondeo del bridge se mantiene siempre activo: el enlace persistente
-        // acelera los cambios, pero si el proxy no arranca el pane nunca queda
-        // en blanco.
-        env.WEZTERM_PANE_POLL_MS = String(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30);
+        // El bridge queda como respaldo muy lento. El refresco real lo hacemos
+        // desde el enlace persistente (sin spawn por frame) con un watchdog que
+        // impide que el terminal nazca en blanco si el proxy tarda en arrancar.
+        env.WEZTERM_PANE_POLL_MS = "60000";
         // Usamos el socket del mux propio, nunca el `gui-sock-*` de la GUI.
         env.WEZTERM_UNIX_SOCKET = this.socket;
         // En un mux headless no hay pane "enfocado". La CLI necesita una referencia
@@ -200,6 +202,10 @@ class WezTermPty {
     }
     close() {
         this.disposed = true;
+        if (this.fallbackTimer) {
+            clearInterval(this.fallbackTimer);
+            this.fallbackTimer = undefined;
+        }
         this.link?.dispose();
         this.link = undefined;
         if (this.resizeTimer) {
@@ -300,6 +306,7 @@ class WezTermPty {
             const text = out.toString("utf8").replace(/[\r\n]+$/, "");
             if (text && text !== this.lastSnapshot) {
                 this.lastSnapshot = text;
+                this.lastSnapshotAt = Date.now();
                 this.emitSnapshot(text);
             }
         });
@@ -362,6 +369,16 @@ class WezTermPty {
                     if (this.attachPane === undefined && !this.link) {
                         this.link = new muxlink_1.MuxLink(this.wezterm, this.socket, () => this.snapshot());
                         this.snapshot();
+                        const pollMs = Math.max(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30, 30);
+                        this.fallbackTimer = setInterval(() => {
+                            if (this.disposed || this.pane === undefined)
+                                return;
+                            // Mientras el enlace esté vivo y haya pintado hace poco, no
+                            // lanzamos get-text. Si el proxy muere, esto recupera el refresco.
+                            if (this.link?.ready && Date.now() - this.lastSnapshotAt < 250)
+                                return;
+                            this.snapshot();
+                        }, pollMs);
                     }
                     if (this.attachPane !== undefined && !this.scrollbackDone) {
                         // Al enganchar, pintamos primero la historia y luego la pantalla.
@@ -374,6 +391,9 @@ class WezTermPty {
                         this.pendingWrite = evt.data;
                         break;
                     }
+                    // Con el enlace vivo, el snapshot del bridge es redundante.
+                    if (this.link?.ready && Date.now() - this.lastSnapshotAt < 250)
+                        break;
                     this.emitSnapshot(evt.data);
                     break;
                 case "scrollback":

@@ -50,9 +50,8 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
     });
     const env = { ...process.env };
     env.WEZTERM_PANE_EXE = wezterm;
-    // Se mantiene el sondeo del bridge como base; el enlace persistente solo
-    // acelera los snapshots, no es el único camino de renderizado.
-    env.WEZTERM_PANE_POLL_MS = String(pollMs);
+    // El bridge es solo respaldo; el refresco real va por el enlace persistente.
+    env.WEZTERM_PANE_POLL_MS = "60000";
     if (socket)
         env.WEZTERM_UNIX_SOCKET = socket;
     else
@@ -66,7 +65,9 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
     let readBuffer = "";
     let link;
     let lastSnapshot = "";
+    let lastSnapshotAt = 0;
     let snapshotPending = false;
+    let fallbackTimer;
     const post = (msg) => panel.webview.postMessage(msg);
     // Instantánea bajo demanda: sustituye el `get-text` periódico por una
     // llamada cada vez que el mux notifica un cambio de render.
@@ -84,6 +85,7 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
             const text = out.toString("utf8").replace(/[\r\n]+$/, "");
             if (text && text !== lastSnapshot) {
                 lastSnapshot = text;
+                lastSnapshotAt = Date.now();
                 post({ t: "write", data: text });
             }
         });
@@ -109,6 +111,13 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
                 if (socket && !link) {
                     link = new muxlink_1.MuxLink(wezterm, socket, snapshot);
                     snapshot();
+                    fallbackTimer = setInterval(() => {
+                        if (pane === undefined)
+                            return;
+                        if (link?.ready && Date.now() - lastSnapshotAt < 250)
+                            return;
+                        snapshot();
+                    }, Math.max(pollMs, 30));
                 }
                 // El bridge intenta el resize nada más crear el pane, cuando todavía
                 // no tiene hermanos. Con los auxiliares en sitio pedimos un segundo
@@ -127,6 +136,8 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
                 }
             }
             else if (evt.t === "write" && evt.data !== undefined) {
+                if (link?.ready && Date.now() - lastSnapshotAt < 250)
+                    break;
                 post({ t: "write", data: evt.data });
             }
             else if (evt.t === "scrollback" && evt.data !== undefined) {
@@ -211,6 +222,8 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
         }
     });
     panel.onDidDispose(() => {
+        if (fallbackTimer)
+            clearInterval(fallbackTimer);
         link?.dispose();
         if (pane !== undefined) {
             child?.stdin?.write(JSON.stringify({ t: "kill", pane }) + "\n");
