@@ -40,11 +40,21 @@ terminal integrado de VS Code (xterm.js). Un `Pseudoterminal` solo entrega bytes
 no puede cambiar los atajos ni el comportamiento del ratón del terminal de VS Code.
 Por tanto, aquí se aplican las reglas de VS Code, no las de WezTerm original:
 
-- **Copiar selección:** `Ctrl+Shift+C` (en Windows/Linux). `Ctrl+C` sin selección
-  envía `0x03` al programa; **no copia**. En macOS, `Cmd+C` copia.
+- **Copiar selección:** `Ctrl+Shift+C` o `Ctrl+Insert`. `Ctrl+C` copia si hay
+  selección (atajo por defecto de VS Code en Windows); sin selección envía `0x03`
+  al programa; **no copia**. En macOS, `Cmd+C` copia.
+- **Pegar:** `Ctrl+Shift+V` o `Shift+Insert`. Ambos se han añadido explícitamente
+  en `contributes.keybindings` y a `terminal.integrated.commandsToSkipShell` para
+  que no lleguen al shell. Verificado con eventos reales: texto literal entra en
+  OpenCode con bracketed paste.
 - **Seleccionar con el ratón:** arrastrar normalmente. Si la TUI activó reporte
   de ratón, VS Code reenvía el arrastre al programa y hay que mantener **Shift**
   mientras se arrastra para seleccionar.
+- **Resaltado al pasar el cursor por encima (hover):** no funciona en el panel
+  TERMINAL. Se comprobó con instrumentación en `handleInput`: VS Code **no envía**
+  los movimientos de ratón (`ESC[<…M` / `ESC[M`) al `Pseudoterminal`, solo
+  clics/arrastres. OpenCode solo puede resaltar su caja de texto en una GUI real
+  de WezTerm o en el Canvas (donde el renderer propio sí gestiona el ratón).
 - No existe forma, desde una extensión estándar, de hacer que el panel TERMINAL
   use el selector/copiado nativo de WezTerm sin sustituir el renderer de VS Code
   (requeriría un fork de VS Code o una ventana nativa, descartadas).

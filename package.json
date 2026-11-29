@@ -82,7 +82,11 @@
       { "command": "weztermPane.new", "key": "ctrl+alt+w" },
       { "command": "weztermPane.attach", "key": "ctrl+alt+shift+w" },
       { "command": "weztermPane.canvas", "key": "ctrl+alt+c" },
-      { "command": "weztermPane.canvasAttach", "key": "ctrl+alt+shift+c" }
+      { "command": "weztermPane.canvasAttach", "key": "ctrl+alt+shift+c" },
+      { "command": "workbench.action.terminal.copySelection", "key": "ctrl+shift+c", "when": "terminalFocus && terminalTextSelected" },
+      { "command": "workbench.action.terminal.paste", "key": "ctrl+shift+v", "when": "terminalFocus" },
+      { "command": "workbench.action.terminal.copySelection", "key": "ctrl+insert", "when": "terminalFocus && terminalTextSelected" },
+      { "command": "workbench.action.terminal.paste", "key": "shift+insert", "when": "terminalFocus" }
     ],
     "configuration": {
       "title": "WezTerm Pane",

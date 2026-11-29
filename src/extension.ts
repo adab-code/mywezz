@@ -269,6 +269,12 @@ class WezTermPty implements vscode.Pseudoterminal {
   }
 
   handleInput(data: string): void {
+    // Diagnóstico: ¿envía VS Code eventos de ratón al PTY cuando el puntero
+    // pasa por encima? Si no aparecen, el resaltado de OpenCode no puede
+    // funcionar en el panel TERMINAL por mucha PDU que le mandemos.
+    if (data.includes("\x1b[<") || data.includes("\x1b[M")) {
+      outputChannel?.appendLine(`[mouse] ${JSON.stringify(data)}`);
+    }
     // VS Code puede entregar teclas antes de que el bridge anuncie `ready`.
     // Guardarlas evita perder lo primero que se escribe al abrir el perfil.
     if (this.pane === undefined) {
