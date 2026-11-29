@@ -73,8 +73,13 @@ for (const name of ["cliRaw", "firstPaneSize", "listPaneRows", "paneSize", "ensu
 const muxlink = await import(pathToFileURL(path.join(root, "out", "muxlink.js")).href);
 if (typeof muxlink.MuxLink !== "function") fail("muxlink.js sin MuxLink");
 const linkSrc = fs.readFileSync(path.join(root, "src", "muxlink.ts"), "utf8");
-for (const needle of ['"proxy"', "WRITE_TO_PANE", "RENDER_CHANGES", "WEZTERM_CONFIG_FILE", "unix_domains"]) {
+for (const needle of ['"proxy"', "WRITE_TO_PANE", "RENDER_CHANGES", "WEZTERM_CONFIG_FILE", "unix_domains", 'this.proxy.on("spawn"']) {
   if (!linkSrc.includes(needle)) fail(`muxlink.ts sin "${needle}"`);
+}
+// `ready` no debe depender de recibir frames: un pane en reposo debe seguir
+// usando el socket, no un proceso por tecla.
+if (/this\.alive = true;[\s\S]{0,80}this\.buffer = Buffer\.concat/.test(linkSrc)) {
+  fail("muxlink.ts marca ready al recibir datos en vez de al arrancar el proxy");
 }
 const mux = await import(pathToFileURL(path.join(root, "out", "mux.js")).href);
 for (const name of ["ensureMuxServer", "muxSocket"]) {
@@ -102,7 +107,7 @@ if (!extSrc.includes("new MuxLink") || !extSrc.includes("private snapshot()")) {
 }
 // OpenCode/nvim activan bracketed paste: sin --no-paste el texto tecleado
 // llega como pegado y no se dibuja. Las teclas previas a `ready` se guardan.
-for (const needle of ['"--no-paste"', "earlyInput"]) {
+for (const needle of ['"--no-paste"', "earlyInput", "startLinkRefresh", "\\u0000-\\u001f"]) {
   if (!extSrc.includes(needle)) fail(`extension.ts sin "${needle}"`);
 }
 const webviewSrc = fs.readFileSync(path.join(root, "src", "webview.ts"), "utf8");

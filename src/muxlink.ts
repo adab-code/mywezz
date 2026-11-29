@@ -82,6 +82,10 @@ export class MuxLink {
       ["cli", "--prefer-mux", "--no-auto-start", "proxy"],
       { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
     );
+    // `ready` debe significar "el proxy existe", no "ha llegado un frame".
+    // Si solo se activaba al recibir stdout, un pane en reposo hacía que todo
+    // el teclado cayera al fallback lento (un proceso por tecla).
+    this.proxy.on("spawn", () => { this.alive = true; });
     this.proxy.on("error", () => { this.alive = false; });
     this.proxy.on("exit", () => { this.alive = false; });
     this.proxy.stdout?.on("data", (chunk: Buffer) => this.feed(chunk));
@@ -126,7 +130,6 @@ export class MuxLink {
   }
 
   private feed(chunk: Buffer): void {
-    this.alive = true;
     this.buffer = Buffer.concat([this.buffer, chunk]);
     // Un frame: leb(len) leb(serial) leb(ident) payload. El bit alto de len
     // indica zstd; no necesitamos descomprimir para detectar el ident.

@@ -294,7 +294,7 @@ function flushInput() {
 }
 function sendInput(data) {
   if (!data) return;
-  if (/[\\r\\n\\t\\x00-\\x03\\x07\\x0b\\x0c\\x1b\\x7f]/.test(data)) {
+  if (/[\\x00-\\x1f\\x7f]/.test(data)) {
     flushInput(); vscode.postMessage({ t: 'input', data }); return;
   }
   pendingInput += data;

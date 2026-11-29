@@ -171,8 +171,9 @@ class WezTermPty {
         // pane 0 del servidor es estable y siempre existe.
         env.WEZTERM_PANE = "0";
         // Abrimos el proxy antes que el bridge para que las primeras teclas ya
-        // vayan por el socket, sin fase de fallback con bracketed paste.
-        if (this.attachPane === undefined && !this.link) {
+        // vayan por el socket, sin fase de fallback con bracketed paste. También
+        // al enganchar: el fallback lanza un proceso por tecla y retrasa Ctrl+C.
+        if (!this.link) {
             this.link = new muxlink_1.MuxLink(this.wezterm, this.socket, () => this.snapshot());
         }
         this.child = (0, child_process_1.spawn)(this.bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -280,8 +281,9 @@ class WezTermPty {
             return;
         // Fallback directo a la CLI: `--no-paste` es imprescindible para TUI como
         // OpenCode, que activa bracketed paste y dejaría de mostrar las teclas.
-        // Las teclas de control van directas; el texto normal se agrupa.
-        if (/[\r\n\t\u0000-\u0003\u0007\u000b\u000c\u001b\u007f]/.test(data)) {
+        // Cualquier control C0 va directo: agruparlo retrasa Ctrl+C/Ctrl+D y puede
+        // invertir el orden respecto al texto que viene después.
+        if (/[\u0000-\u001f\u007f]/.test(data)) {
             this.flushInput();
             this.sendTextFallback(this.pane, data);
             return;
@@ -307,6 +309,25 @@ class WezTermPty {
             }
         }
         this.pendingInput = "";
+    }
+    /** Arranca el refresco por eventos cuando ya tenemos pane (y scrollback si
+     *  estamos enganchados). El watchdog evita que el terminal nazca en blanco. */
+    startLinkRefresh() {
+        if (this.disposed || this.pane === undefined || this.fallbackTimer)
+            return;
+        if (this.attachPane !== undefined && !this.scrollbackDone)
+            return;
+        this.snapshot();
+        const pollMs = Math.max(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30, 30);
+        this.fallbackTimer = setInterval(() => {
+            if (this.disposed || this.pane === undefined)
+                return;
+            // Mientras el enlace esté vivo y haya pintado hace poco, no lanzamos
+            // get-text. Si el proxy muere, esto recupera el refresco.
+            if (this.link?.ready && Date.now() - this.lastSnapshotAt < 250)
+                return;
+            this.snapshot();
+        }, pollMs);
     }
     /** Obtiene la pantalla bajo demanda cuando el mux notifica cambios. */
     snapshot() {
@@ -363,6 +384,8 @@ class WezTermPty {
             this.pendingWrite = undefined;
             this.emitSnapshot(data);
         }
+        // Al enganchar, el historial ya se pintó: ahora sí podemos usar el enlace.
+        this.startLinkRefresh();
     }
     onBridgeData(chunk) {
         this.readBuffer += chunk.toString("utf8");
@@ -385,26 +408,12 @@ class WezTermPty {
                     this.pane = evt.pane;
                     lastPane = evt.pane;
                     this.queueResize();
-                    if (this.attachPane === undefined) {
-                        // El enlace ya puede existir desde open(); el watchdog se monta
-                        // aquí, cuando por fin conocemos el pane, y una sola vez.
-                        if (!this.link) {
-                            this.link = new muxlink_1.MuxLink(this.wezterm, this.socket, () => this.snapshot());
-                        }
-                        if (!this.fallbackTimer) {
-                            this.snapshot();
-                            const pollMs = Math.max(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30, 30);
-                            this.fallbackTimer = setInterval(() => {
-                                if (this.disposed || this.pane === undefined)
-                                    return;
-                                // Mientras el enlace esté vivo y haya pintado hace poco, no
-                                // lanzamos get-text. Si el proxy muere, recupera el refresco.
-                                if (this.link?.ready && Date.now() - this.lastSnapshotAt < 250)
-                                    return;
-                                this.snapshot();
-                            }, pollMs);
-                        }
+                    // El enlace ya puede existir desde open(); el watchdog se monta
+                    // aquí, cuando por fin conocemos el pane, y una sola vez.
+                    if (!this.link) {
+                        this.link = new muxlink_1.MuxLink(this.wezterm, this.socket, () => this.snapshot());
                     }
+                    this.startLinkRefresh();
                     if (this.earlyInput) {
                         const data = this.earlyInput;
                         this.earlyInput = "";

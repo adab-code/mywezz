@@ -114,6 +114,20 @@ protocolo del mux directamente:
   nvim reciban las teclas como teclas y no como un pegado invisible.
 - El enlace se abre antes que el bridge y las teclas tecleadas antes de recibir
   `ready` se encolan: no se pierde lo primero que escribes al abrir el perfil.
+- `ready` significa que el proceso proxy existe, no que ha llegado un frame. Un
+  pane en reposo sigue usando el socket; si se declara muerto al no recibir
+  datos, cada tecla cae en un `send-text` nuevo y los controles se retrasan.
+- Todos los controles C0 (`0x00-0x1f`, `0x7f`) se envían de inmediato; el texto
+  normal se agrupa 8 ms. Así Ctrl+C no se adelanta ni se retrasa respecto al
+  texto que lo precede.
+
+### Auditoría de teclado
+
+`npm run test:input` crea un pane con un lector de bytes en crudo y comprueba 13
+casos (Ctrl+C, Ctrl+D, Ctrl+X, Ctrl+Z, Esc, Enter, Tab, Backspace, flechas,
+Shift+Tab, Ctrl+flecha y texto) por las dos vías: PDU del mux y CLI
+`--no-paste`. Documenta además que `send-text` **con** paste convierte Enter en
+`0D 0A`, otra razón para no usarlo con TUI.
 - El proxy usa una config Lua mínima generada en `%TEMP%` que apunta al socket
   privado `mywezz.sock`; no toca la GUI del usuario.
 

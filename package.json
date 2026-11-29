@@ -102,6 +102,7 @@
   "scripts": {
     "compile": "tsc -p ./tsconfig.json",
     "test": "npm run compile && node scripts/smoke.mjs",
+    "test:input": "npm run compile && node scripts/input-audit.mjs",
     "build:bridge": "cargo build --release --manifest-path bridge/Cargo.toml && node -e \"require('fs').copyFileSync('bridge/target/release/wezterm-bridge.exe','bridge/wezterm-bridge.exe')\""
   },
   "devDependencies": {
