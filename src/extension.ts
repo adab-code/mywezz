@@ -223,6 +223,14 @@ class WezTermPty implements vscode.Pseudoterminal {
         args: this.command?.args ?? [],
       });
     }
+
+    // xterm.js debe quedarse en modo normal: necesita seleccionar texto con
+    // arrastre. El ratón del TUI lo inyecta este puente directamente en el mux,
+    // así que no hay que activar ?1003h/?1006h aquí. Si se activaran, arrastrar
+    // sólo produciría el resaltado azul del TUI y Ctrl+C no copiaría nada.
+    this.writeEmitter.fire(
+      "\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?1015l"
+    );
   }
 
   close(): void {

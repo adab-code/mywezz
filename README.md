@@ -47,7 +47,10 @@ VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS 
   `Shift+flechas`): mientras el botón está pulsado no se envían reportes al TUI,
   para que OpenCode no redibuje y "coma" la selección del cuadro de texto.
   Un clic sin arrastre sí se entrega a OpenCode, que conserva su doble clic
-  (palabra) y triple clic (todo el cuadro).
+  (palabra) y triple clic (todo el cuadro). El adaptador fuerza además que
+  xterm.js se quede en modo ratón normal (`?1000l`…`?1015l`): si el TUI
+  activara `?1003h` en el emulador, arrastrar sólo dejaría el resaltado azul
+  del hover y no crearía selección, por lo que `Ctrl+C` no copiaría nada.
 - **Resaltado al pasar el cursor (hover) y clics dentro de OpenCode:** lo
   proporciona el puente de ratón de esta extensión. Se comprobó con
   instrumentación que VS Code **no entrega ningún evento de ratón** al
