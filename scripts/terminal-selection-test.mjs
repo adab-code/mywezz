@@ -29,7 +29,7 @@ const patched = screen.render(snapshot).patch;
 assert.ok(patched.includes("48;2;88;91;112"), "falta el resaltado de selección");
 assert.ok(patched.includes("\x1b[3;5H"), "falta la posición absoluta de la celda");
 const frame = screen.render(snapshot);
-assert.deepStrictEqual(frame.cursor, { row: 4, col: 3 }, "se perdió el cursor");
+assert.deepStrictEqual(frame.cursor, { row: 2, col: 13 }, "el cursor no quedó en el cuadro");
 assert.ok(!frame.patch.includes("\x1b[?25l"), "el diff oculta el cursor del TUI");
 assert.strictEqual(screen.cellAt(2, 4).ch, "P", "no se puede restaurar una celda del aviso");
 screen.setSelection(undefined);

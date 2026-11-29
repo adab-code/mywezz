@@ -135,6 +135,7 @@ class WezTermPty implements vscode.Pseudoterminal {
   private screen = new ScreenDiff();
   private selection?: Selection;
   private cursor?: { row: number; col: number };
+  private lastCursor?: { row: number; col: number };
   private noticeTimer: NodeJS.Timeout | undefined;
   private resizeTimer: NodeJS.Timeout | undefined;
   private sizeChain: Promise<void> = Promise.resolve();
@@ -453,18 +454,20 @@ class WezTermPty implements vscode.Pseudoterminal {
    *  saltos de línea, para no romper TUI de pantalla completa (OpenCode/nvim). */
   private emitSnapshot(data: string): void {
     const { patch, cursor } = this.screen.render(data);
-    if (patch) {
-      this.writeEmitter.fire(patch);
-      // Colocamos el cursor donde estaba el stream del pane. Es la mejor
-      // aproximación sin get-cursor-pos: mantiene el parpadeo en el cuadro.
-      const pos = this.cursor;
-      if (pos) this.writeEmitter.fire(`\x1b[${pos.row + 1};${pos.col + 1}H\x1b[?25h`);
-    }
-    // get-text no incluye la posición del cursor, y este WezTerm no expone
-    // get-cursor-pos por CLI: conservamos la última fila/columna que el TUI
-    // dibujó y recolocamos el cursor ahí tras el diff para que siga parpadeando
-    // dentro del cuadro de texto.
+    if (patch) this.writeEmitter.fire(patch);
     if (cursor) this.cursor = cursor;
+    // get-text no incluye la posición del cursor y este WezTerm no expone
+    // get-cursor-pos por CLI: ScreenDiff la deduce del cuadro de texto. La
+    // recolocamos tras cada diff (los \x1b[H del parche lo mueven) y también
+    // cuando el cursor se movió sin que cambiara ninguna celda.
+    const pos = this.cursor;
+    if (pos && (patch ||
+        !this.lastCursor ||
+        this.lastCursor.row !== pos.row ||
+        this.lastCursor.col !== pos.col)) {
+      this.writeEmitter.fire(`\x1b[${pos.row + 1};${pos.col + 1}H\x1b[?25h`);
+      this.lastCursor = pos;
+    }
     if (process.env.WEZTERM_PANE_PERF) {
       const now = Date.now();
       if (!this.perfLastAt) this.perfLastAt = now;

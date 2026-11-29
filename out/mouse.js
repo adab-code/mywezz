@@ -87,7 +87,7 @@ class MouseBridge {
         });
         // El panel puede moverse, redimensionarse o cambiar de tema sin que VS Code
         // avise al Pseudoterminal: recalcular de vez en cuando evita un rect viejo.
-        this.refreshTimer = setInterval(() => this.refreshRect(), 5000);
+        this.refreshTimer = setInterval(() => this.refreshRect(), 1500);
         this.refreshRect();
     }
     /** Recalcula el rectángulo del viewport terminal (se llama al abrir y al
@@ -167,7 +167,15 @@ class MouseBridge {
                 this.click = { col: p.col, row: p.row, at: now, count: 1 };
             }
             this.click.at = now;
-            if (this.click.count === 1) {
+            // La barra superior de pestañas es del TUI: todos sus clics (incluso
+            // doble/triple) se entregan a OpenCode. La selección propia se reserva
+            // al contenido del cuadro de texto.
+            if (p.row === 0) {
+                this.target.onSelection(undefined);
+                this.report(0, p.col + 1, p.row + 1);
+                this.report(3, p.col + 1, p.row + 1);
+            }
+            else if (this.click.count === 1) {
                 this.target.onSelection(undefined);
                 this.report(0, p.col + 1, p.row + 1);
                 this.report(3, p.col + 1, p.row + 1);

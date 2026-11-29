@@ -180,7 +180,36 @@ export class ScreenDiff {
     while (start < this.cols - 1 && !cells[start]?.ch?.trim()) start++;
     let end = this.cols - 1;
     while (end >= start && !cells[end]?.ch?.trim()) end--;
-    return end >= start ? { start, end } : undefined;
+    // Aunque la caja esté vacía devolvemos su primera columna de texto: el
+    // cursor debe seguir parpadeando dentro del cuadro.
+    return { start, end: Math.max(start, end) };
+  }
+
+  /** Posición del cursor del editor de OpenCode: justo detrás del último
+   *  carácter del cuadro de texto. `get-text` no incluye la posición real del
+   *  cursor, así que ésta es la mejor aproximación y mantiene el parpadeo
+   *  dentro del cuadro en lugar de mandarlo al final de la pantalla. */
+  private editorCursor(): { row: number; col: number } | undefined {
+    for (let r = 0; r < this.rows; r++) {
+      const cells = this.previous[r] ?? [];
+      // Solo OpenCode dibuja el borde de la caja; en un shell normal no
+      // interferimos con la posición que el propio emulador ya tiene.
+      if (!cells.some((cell) => isBoxChar(cell.ch))) continue;
+      const bounds = this.rowBounds(r);
+      if (!bounds) continue;
+      // Si el TUI dibujó el cursor invertido en este instante, esa es su
+      // posición exacta; si no, caemos al final del texto escrito.
+      const reverse = cells.findIndex(
+        (cell) => cell.sgr.includes(";7m") || cell.sgr === "\x1b[7m"
+      );
+      if (reverse >= 0) return { row: r, col: Math.min(this.cols - 1, reverse) };
+      let last = bounds.start;
+      for (let c = bounds.start; c <= bounds.end; c++) {
+        if (cells[c]?.ch?.trim()) last = c;
+      }
+      return { row: r, col: Math.min(this.cols - 1, last + 1) };
+    }
+    return undefined;
   }
 
   /** Celda renderizada en (fila, columna), base 0. Se usa para restaurar el
@@ -377,9 +406,6 @@ export class ScreenDiff {
     }
     this.previous = grid;
     const patch = wrote ? "\x1b[0m" + out.join("") : "";
-    // La instantánea no incluye la posición del cursor: se la pedimos al mux
-    // por separado (get-cursor-pos) y la devolvemos al emulador para que el
-    // TUI conserve el parpadeo dentro del cuadro de texto.
-    return { patch, cursor: { row, col } };
+    return { patch, cursor: this.editorCursor() };
   }
 }
