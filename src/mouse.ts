@@ -1,11 +1,16 @@
 import { spawn, ChildProcess } from "child_process";
 import * as path from "path";
+import type { Selection } from "./screen";
 
 export interface MouseBridgeOptions {
   getPane: () => number | undefined;
   getGrid: () => { cols: number; rows: number };
   send: (data: string) => void;
   log: (message: string) => void;
+  /** Doble clic = palabra, triple = fila/cuadro. Lo resuelve ScreenDiff. */
+  clickSelection: (col: number, row: number, count: number) => Selection | undefined;
+  /** Selección propia del adaptador (resaltado real + copia garantizada). */
+  onSelection: (sel: Selection | undefined) => void;
 }
 
 interface Rect {
@@ -28,6 +33,7 @@ export class MouseBridge {
   private buffer = "";
   private lastMoveAt = 0;
   private press?: { x: number; y: number; col: number; row: number; moved: boolean };
+  private click?: { col: number; row: number; at: number; count: number };
   private disposed = false;
   private refreshTimer?: NodeJS.Timeout;
   private target: MouseBridgeOptions;
@@ -41,6 +47,7 @@ export class MouseBridge {
   setTarget(opts: MouseBridgeOptions): void {
     this.target = opts;
     this.press = undefined;
+    this.click = undefined;
     this.refreshRect();
   }
 
@@ -106,6 +113,7 @@ export class MouseBridge {
   dispose(): void {
     this.disposed = true;
     this.press = undefined;
+    this.click = undefined;
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     this.refreshTimer = undefined;
     try {
@@ -132,11 +140,33 @@ export class MouseBridge {
     if (kind === "UP" && this.press) {
       const p = this.press;
       this.press = undefined;
-      // Un arrastre es selección de VS Code: no se lo reportamos al TUI, o
-      // OpenCode redibuja y "come" la selección del cuadro de texto.
-      if (p.moved) return;
-      this.report(0, p.col, p.row);
-      this.report(3, p.col, p.row);
+      if (p.moved) {
+        // Arrastre: selección propia. Nada de reportes al TUI, que redibujaría
+        // el cuadro y borraría el sombreado.
+        this.target.onSelection({
+          start: { row: p.row, col: p.col },
+          end: this.cellAt(x, y),
+        });
+        this.click = undefined;
+        return;
+      }
+      // Clic simple: va a OpenCode. El 2.º y 3.º clic seleccionan palabra /
+      // fila en el adaptador para que Ctrl+C copie de verdad.
+      const now = Date.now();
+      if (this.click && this.click.col === p.col && this.click.row === p.row &&
+          now - this.click.at < 500) {
+        this.click.count++;
+      } else {
+        this.click = { col: p.col, row: p.row, at: now, count: 1 };
+      }
+      this.click.at = now;
+      if (this.click.count === 1) {
+        this.target.onSelection(undefined);
+        this.report(0, p.col + 1, p.row + 1);
+        this.report(3, p.col + 1, p.row + 1);
+      } else {
+        this.target.onSelection(this.target.clickSelection(p.col, p.row, this.click.count));
+      }
       return;
     }
 
@@ -145,23 +175,21 @@ export class MouseBridge {
     if (pane === undefined || !rect) return;
     if (x < rect.x || y < rect.y || x >= rect.x + rect.w || y >= rect.y + rect.h) return;
 
-    const { cols, rows } = this.target.getGrid();
-    const cellW = rect.w / cols;
-    const cellH = rect.h / rows;
-    const col = Math.floor((x - rect.x) / cellW) + 1;
-    const row = Math.floor((y - rect.y) / cellH) + 1;
-    if (col < 1 || col > cols || row < 1 || row > rows) return;
-
+    const cell = this.cellAt(x, y);
     if (kind === "MOVE" && this.press) {
-      // Umbral de media celda aproximada: si el ratón se mueve, es arrastre.
       if (Math.abs(x - this.press.x) > 4 || Math.abs(y - this.press.y) > 4) {
         this.press.moved = true;
+      }
+      if (this.press.moved) {
+        this.target.onSelection({
+          start: { row: this.press.row, col: this.press.col },
+          end: cell,
+        });
       }
       return;
     }
     if (kind === "DOWN") {
-      // No reportamos todavía: primero sabemos si es clic o arrastre.
-      this.press = { x, y, col, row, moved: false };
+      this.press = { x, y, col: cell.col, row: cell.row, moved: false };
       return;
     }
 
@@ -179,7 +207,16 @@ export class MouseBridge {
       default:
         return;
     }
-    this.report(code, col, row);
+    this.report(code, cell.col + 1, cell.row + 1);
+  }
+
+  /** Celda (base 0) bajo un píxel físico, acotada a la rejilla del pane. */
+  private cellAt(x: number, y: number): { row: number; col: number } {
+    const rect = this.rect!;
+    const { cols, rows } = this.target.getGrid();
+    const col = Math.max(0, Math.min(cols - 1, Math.floor((x - rect.x) / (rect.w / cols))));
+    const row = Math.max(0, Math.min(rows - 1, Math.floor((y - rect.y) / (rect.h / rows))));
+    return { row, col };
   }
 
   private report(code: number, col: number, row: number): void {

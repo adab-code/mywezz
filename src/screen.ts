@@ -13,6 +13,34 @@
 
 type Cell = { ch: string; sgr: string };
 
+export interface CellPos {
+  /** Fila basada en 0. */
+  row: number;
+  /** Columna basada en 0. */
+  col: number;
+}
+
+export interface Selection {
+  start: CellPos;
+  end: CellPos;
+}
+
+/** Resaltado propio de selección (el mismo gris-azul del Canvas), para que el
+ *  sombreado sea real aunque xterm.js esté en modo ratón del TUI. */
+const SEL_SGR = "\x1b[0m\x1b[38;2;255;255;255m\x1b[48;2;88;91;112m";
+
+function ordered(sel: Selection): { a: CellPos; b: CellPos } {
+  const a = sel.start.row < sel.end.row ||
+    (sel.start.row === sel.end.row && sel.start.col <= sel.end.col)
+    ? sel.start : sel.end;
+  const b = a === sel.start ? sel.end : sel.start;
+  return { a, b };
+}
+
+function isWordChar(ch: string): boolean {
+  return !!ch && ch.trim() !== "" && !"()[]{}<>,;:\"'".includes(ch);
+}
+
 type Attrs = {
   fg?: string;
   bg?: string;
@@ -101,6 +129,7 @@ export class ScreenDiff {
   private cols = 0;
   private rows = 0;
   private previous: Cell[][] = [];
+  private selection?: Selection;
 
   resize(cols: number, rows: number): void {
     if (cols === this.cols && rows === this.rows) return;
@@ -111,6 +140,59 @@ export class ScreenDiff {
 
   private blank(): Cell[][] {
     return Array.from({ length: this.rows }, () => Array.from({ length: this.cols }, () => ({ ...EMPTY })));
+  }
+
+  /** Selección que se pinta sobre la pantalla. null la quita. */
+  setSelection(sel: Selection | undefined): void {
+    this.selection = sel;
+  }
+
+  /** Texto de la selección, leído de la última pantalla renderizada. */
+  textInRange(sel: Selection): string {
+    const { a, b } = ordered(sel);
+    const lines: string[] = [];
+    for (let r = a.row; r <= b.row && r < this.rows; r++) {
+      if (r < 0) continue;
+      const from = r === a.row ? a.col : 0;
+      const to = r === b.row ? b.col : this.cols - 1;
+      let line = "";
+      for (let c = Math.max(0, from); c <= Math.min(this.cols - 1, to); c++) {
+        line += this.previous[r]?.[c]?.ch ?? " ";
+      }
+      lines.push(line.replace(/\s+$/, ""));
+    }
+    return lines.join("\n");
+  }
+
+  /** 2 clics = palabra bajo el cursor; 3 o más = toda la fila (el cuadro de
+   *  texto de OpenCode). Se usa para que esos gestos produzcan una selección
+   *  real y copiable, no el resaltado interno del TUI. */
+  clickSelection(col: number, row: number, count: number): Selection | undefined {
+    if (row < 0 || row >= this.rows || col < 0 || col >= this.cols) return undefined;
+    const cells = this.previous[row] ?? [];
+    if (count >= 3) {
+      let first = 0;
+      while (first < this.cols - 1 && !cells[first]?.ch?.trim()) first++;
+      let last = this.cols - 1;
+      while (last > first && !cells[last]?.ch?.trim()) last--;
+      return { start: { row, col: first }, end: { row, col: last } };
+    }
+    const word = (c: number) => !!cells[c]?.ch && isWordChar(cells[c].ch);
+    if (!word(col)) {
+      let c = col;
+      while (c + 1 < this.cols && !word(c + 1)) c++;
+      if (!word(c)) {
+        c = col;
+        while (c > 0 && !word(c - 1)) c--;
+      }
+      col = c;
+    }
+    if (!word(col)) return undefined;
+    let from = col;
+    while (from > 0 && word(from - 1)) from--;
+    let to = col;
+    while (to + 1 < this.cols && word(to + 1)) to++;
+    return { start: { row, col: from }, end: { row, col: to } };
   }
 
   /** Convierte la instantánea en celdas y devuelve las secuencias necesarias
@@ -214,6 +296,19 @@ export class ScreenDiff {
       }
       put(ch);
       i++;
+    }
+
+    // El resaltado se aplica a la rejilla antes del diff: al cambiar la
+    // selección cambia el SGR de esas celdas y el repintado es incremental.
+    if (this.selection) {
+      const { a, b } = ordered(this.selection);
+      for (let r = Math.max(0, a.row); r <= Math.min(this.rows - 1, b.row); r++) {
+        const from = r === a.row ? a.col : 0;
+        const to = r === b.row ? b.col : this.cols - 1;
+        for (let c = Math.max(0, from); c <= Math.min(this.cols - 1, to); c++) {
+          grid[r][c].sgr = SEL_SGR;
+        }
+      }
     }
 
     const out: string[] = [];

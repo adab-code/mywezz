@@ -21,6 +21,7 @@
     "onCommand:weztermPane.canvas",
     "onCommand:weztermPane.canvasAttach",
     "onCommand:weztermPane.cleanup",
+    "onCommand:weztermPane.copySelection",
     "onTerminalProfile:weztermPane.profile",
     "onView:weztermPane.panes"
   ],
@@ -36,7 +37,8 @@
       { "command": "weztermPane.openTerminal", "title": "WezTerm Pane: Open in TERMINAL", "icon": "$(terminal)" },
       { "command": "weztermPane.openCanvasTree", "title": "WezTerm Pane: Open in Canvas", "icon": "$(preview)" },
       { "command": "weztermPane.killPane", "title": "WezTerm Pane: Kill pane", "icon": "$(trash)" },
-      { "command": "weztermPane.cleanup", "title": "WezTerm Pane: Limpiar panes huérfanos", "icon": "$(trash)" }
+      { "command": "weztermPane.cleanup", "title": "WezTerm Pane: Limpiar panes huérfanos", "icon": "$(trash)" },
+      { "command": "weztermPane.copySelection", "title": "WezTerm Pane: Copiar selección" }
     ],
     "terminal": {
       "profiles": [
@@ -86,7 +88,10 @@
       { "command": "workbench.action.terminal.copySelection", "key": "ctrl+shift+c", "when": "terminalFocus && terminalTextSelected" },
       { "command": "workbench.action.terminal.paste", "key": "ctrl+shift+v", "when": "terminalFocus" },
       { "command": "workbench.action.terminal.copySelection", "key": "ctrl+insert", "when": "terminalFocus && terminalTextSelected" },
-      { "command": "workbench.action.terminal.paste", "key": "shift+insert", "when": "terminalFocus" }
+      { "command": "workbench.action.terminal.paste", "key": "shift+insert", "when": "terminalFocus" },
+      { "command": "weztermPane.copySelection", "key": "ctrl+c", "when": "terminalFocus && weztermPane.hasSelection" },
+      { "command": "weztermPane.copySelection", "key": "ctrl+shift+c", "when": "terminalFocus && weztermPane.hasSelection" },
+      { "command": "weztermPane.copySelection", "key": "ctrl+insert", "when": "terminalFocus && weztermPane.hasSelection" }
     ],
     "configuration": {
       "title": "WezTerm Pane",
@@ -112,7 +117,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./tsconfig.json",
-    "test": "npm run compile && node scripts/smoke.mjs && node scripts/shared-link-test.mjs && node scripts/selection-test.mjs",
+    "test": "npm run compile && node scripts/smoke.mjs && node scripts/shared-link-test.mjs && node scripts/selection-test.mjs && node scripts/terminal-selection-test.mjs",
     "test:input": "npm run compile && node scripts/input-audit.mjs",
     "build:bridge": "cargo build --release --manifest-path bridge/Cargo.toml && node -e \"require('fs').copyFileSync('bridge/target/release/wezterm-bridge.exe','bridge/wezterm-bridge.exe')\""
   },

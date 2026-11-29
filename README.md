@@ -35,22 +35,23 @@ VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS 
 
 ### Selección, copia, pegado y ratón en este perfil
 
-- **Copiar selección:** `Ctrl+Shift+C` o `Ctrl+Insert`. `Ctrl+C` copia si hay
-  selección (atajo por defecto de VS Code en Windows); sin selección envía `0x03`
-  al programa; **no copia**. En macOS, `Cmd+C` copia.
+- **Copiar selección:** `Ctrl+C`, `Ctrl+Shift+C` o `Ctrl+Insert` copian la
+  selección del adaptador (comando `weztermPane.copySelection`). Sin selección,
+  `Ctrl+C` envía `0x03` al programa y no copia. En macOS, `Cmd+C` copia.
 - **Pegar:** `Ctrl+Shift+V` o `Shift+Insert`. Ambos se han añadido explícitamente
   en `contributes.keybindings` y a `terminal.integrated.commandsToSkipShell` para
   que no lleguen al shell. Verificado con eventos reales: texto literal entra en
   OpenCode con bracketed paste.
-- **Seleccionar con el ratón:** arrastrar normalmente sobre el panel TERMINAL.
-  El arrastre se reserva para la selección de VS Code (equivalente a
-  `Shift+flechas`): mientras el botón está pulsado no se envían reportes al TUI,
-  para que OpenCode no redibuje y "coma" la selección del cuadro de texto.
-  Un clic sin arrastre sí se entrega a OpenCode, que conserva su doble clic
-  (palabra) y triple clic (todo el cuadro). El adaptador fuerza además que
-  xterm.js se quede en modo ratón normal (`?1000l`…`?1015l`): si el TUI
-  activara `?1003h` en el emulador, arrastrar sólo dejaría el resaltado azul
-  del hover y no crearía selección, por lo que `Ctrl+C` no copiaría nada.
+- **Seleccionar con el ratón:** arrastrar, doble clic (palabra) o triple clic
+  (toda la fila/cuadro) sobre el panel TERMINAL. El sombreado lo dibuja el
+  adaptador directamente en el stream ANSI (`#585b70`), y `Ctrl+C`,
+  `Ctrl+Shift+C` y `Ctrl+Insert` copian esa selección con
+  `weztermPane.copySelection`. Así funciona aunque xterm.js haya quedado en
+  modo ratón del TUI (`?1003h`) por una sesión anterior: el resaltado ya no
+  depende de la selección nativa del terminal. Un clic simple sí se entrega a
+  OpenCode para sus botones; los clics 2.º y 3.º se reservan para seleccionar.
+  Durante el arrastre no se envían reportes al TUI, para que OpenCode no
+  redibuje y borre el sombreado. `Shift+flechas` sigue funcionando también.
 - **Resaltado al pasar el cursor (hover) y clics dentro de OpenCode:** lo
   proporciona el puente de ratón de esta extensión. Se comprobó con
   instrumentación que VS Code **no entrega ningún evento de ratón** al

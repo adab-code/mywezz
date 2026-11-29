@@ -113,6 +113,7 @@ class PaneTreeProvider {
 let lastPane;
 let outputChannel;
 let sharedMouse;
+let activePty;
 /** Cierra panes del mux de uno en uno; secuencial para no saturar la CLI. */
 async function killPanes(wezterm, socket, panes) {
     for (const pane of panes) {
@@ -150,6 +151,7 @@ class WezTermPty {
     perfSnapshots = 0;
     perfLastAt = 0;
     screen = new screen_1.ScreenDiff();
+    selection;
     resizeTimer;
     sizeChain = Promise.resolve();
     link;
@@ -167,6 +169,7 @@ class WezTermPty {
         this.attachPane = attachPane;
     }
     open(initialDimensions) {
+        activePty = this;
         this.dimensions = initialDimensions;
         this.screen.resize(initialDimensions?.columns ?? 80, initialDimensions?.rows ?? 24);
         const env = { ...process.env };
@@ -203,6 +206,8 @@ class WezTermPty {
                     this.sendTextFallback(pane, data);
             },
             log: (message) => outputChannel.appendLine(`[mouse] ${message}`),
+            clickSelection: (col, row, count) => this.screen.clickSelection(col, row, count),
+            onSelection: (sel) => this.setSelection(sel),
         };
         if (!sharedMouse)
             sharedMouse = new mouse_1.MouseBridge(mouseTarget);
@@ -247,6 +252,10 @@ class WezTermPty {
     }
     close() {
         this.disposed = true;
+        if (activePty === this) {
+            activePty = undefined;
+            void vscode.commands.executeCommand("setContext", "weztermPane.hasSelection", false);
+        }
         if (this.fallbackTimer) {
             clearInterval(this.fallbackTimer);
             this.fallbackTimer = undefined;
@@ -256,6 +265,8 @@ class WezTermPty {
             getGrid: () => ({ cols: 80, rows: 24 }),
             send: () => undefined,
             log: () => undefined,
+            clickSelection: () => undefined,
+            onSelection: () => undefined,
         });
         this.link?.dispose();
         this.link = undefined;
@@ -316,6 +327,16 @@ class WezTermPty {
         }, 120);
     }
     handleInput(data) {
+        // Respaldo: si el atajo de copia no se disparó (p. ej. xterm.js consume
+        // Ctrl+C), el byte 0x03 se transforma en copia cuando hay selección propia.
+        if (this.selection && data.includes("\x03")) {
+            for (const ch of data) {
+                if (ch !== "\x03")
+                    this.handleInput(ch);
+            }
+            this.copySelection();
+            return;
+        }
         // VS Code puede entregar teclas antes de que el bridge anuncie `ready`.
         // Guardarlas evita perder lo primero que se escribe al abrir el perfil.
         if (this.pane === undefined) {
@@ -437,6 +458,32 @@ class WezTermPty {
                 this.perfLastAt = now;
             }
         }
+    }
+    /** Selección dibujada por el adaptador: funciona aunque xterm.js esté en
+     *  modo ratón del TUI, porque el resaltado viaja en el propio stream ANSI. */
+    setSelection(sel) {
+        if (this.disposed)
+            return;
+        this.selection = sel;
+        this.screen.setSelection(sel);
+        void vscode.commands.executeCommand("setContext", "weztermPane.hasSelection", sel !== undefined);
+        this.repaint();
+    }
+    /** Repinta con la selección actual sin pedir otra instantánea al mux. */
+    repaint() {
+        if (this.lastSnapshot)
+            this.emitSnapshot(this.lastSnapshot);
+    }
+    /** Copia la selección propia al portapapeles. Devuelve false si no hay nada. */
+    copySelection() {
+        if (!this.selection)
+            return false;
+        const text = this.screen.textInRange(this.selection);
+        this.setSelection(undefined);
+        if (!text)
+            return false;
+        void vscode.env.clipboard.writeText(text);
+        return true;
     }
     flushPendingWrite() {
         this.scrollbackDone = true;
@@ -602,6 +649,10 @@ async function openPane(ext, command, attachPane) {
 function activate(ext) {
     outputChannel = vscode.window.createOutputChannel("WezTerm Pane");
     ext.subscriptions.push(outputChannel);
+    ext.subscriptions.push(vscode.commands.registerCommand("weztermPane.copySelection", () => {
+        activePty?.copySelection();
+    }));
+    void vscode.commands.executeCommand("setContext", "weztermPane.hasSelection", false);
     // xterm.js sólo publica `xterm-screen` en el árbol de UI Automation cuando
     // Chromium trabaja en modo accesibilidad. Ese elemento es la fuente exacta
     // del rectángulo del viewport (en píxeles físicos) que usa el puente de
