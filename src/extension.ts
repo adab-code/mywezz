@@ -332,7 +332,10 @@ class WezTermPty implements vscode.Pseudoterminal {
       if (this.disposed || this.pane === undefined) return;
       // Mientras el enlace esté vivo y haya pintado hace poco, no lanzamos
       // get-text. Si el proxy muere, esto recupera el refresco.
-      if (this.link?.ready && Date.now() - this.lastSnapshotAt < 250) return;
+      // Con el proxy vivo, los cambios ya llegan por eventos. El watchdog solo
+      // cubre un proxy muerto: 2 s evita un `get-text` (~500 ms de proceso)
+      // cada 30 ms mientras el pane está en reposo.
+      if (this.link?.ready && Date.now() - this.lastSnapshotAt < 2000) return;
       this.snapshot();
     }, pollMs);
   }
@@ -354,10 +357,12 @@ class WezTermPty implements vscode.Pseudoterminal {
     child.on("error", () => { this.snapshotPending = false; });
     child.on("close", () => {
       this.snapshotPending = false;
+      // Aunque la pantalla no cambiase, el proceso terminó: contarlo como
+      // "refresco reciente" evita que el watchdog vuelva a lanzarlo de inmediato.
+      this.lastSnapshotAt = Date.now();
       const text = out.toString("utf8").replace(/[\r\n]+$/, "");
       if (text && text !== this.lastSnapshot) {
         this.lastSnapshot = text;
-        this.lastSnapshotAt = Date.now();
         this.emitSnapshot(text);
       }
     });

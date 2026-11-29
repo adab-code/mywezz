@@ -57,6 +57,7 @@ const GRID_ROWS = 240;
 const SOCKET_NAME = "mywezz.sock";
 const CONFIG_NAME = "mywezz-server.lua";
 let cachedSocket;
+let lastProbeAt = 0;
 function weztermDir() {
     return path.join(process.env.USERPROFILE ?? "", ".local", "share", "wezterm");
 }
@@ -116,8 +117,11 @@ async function responds(wezterm, socket) {
  *  a los panes del panel TERMINAL de VS Code. */
 async function ensureMuxServer(wezterm) {
     const socket = muxSocket();
-    if (cachedSocket === socket && (await responds(wezterm, socket)))
+    // Cada `cli list` es un proceso Windows nuevo (~150-300 ms). Con el mux ya
+    // levantado basta una comprobación cada 5 s en vez de dos por llamada.
+    if (cachedSocket === socket && Date.now() - lastProbeAt < 5000)
         return socket;
+    lastProbeAt = Date.now();
     if (await responds(wezterm, socket)) {
         cachedSocket = socket;
         return socket;

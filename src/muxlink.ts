@@ -78,7 +78,16 @@ export class MuxLink {
       "utf8"
     );
 
-    const env = { ...process.env, WEZTERM_CONFIG_FILE: this.configPath };
+    // `WEZTERM_UNIX_SOCKET` gana a `unix_domains` en el cliente de WezTerm.
+    // Si el host de extensiones lo heredó (GUI de WezTerm), el proxy se iba a
+    // otro mux y escribía los PDU en un pane inexistente: Ctrl+C se perdía.
+    // Forzamos el socket privado y limpiamos el pane heredado.
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      WEZTERM_CONFIG_FILE: this.configPath,
+      WEZTERM_UNIX_SOCKET: this.socket,
+    };
+    delete env.WEZTERM_PANE;
     this.proxy = spawn(
       this.wezterm,
       ["cli", "--prefer-mux", "--no-auto-start", "proxy"],

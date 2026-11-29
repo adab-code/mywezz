@@ -66,7 +66,7 @@ Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
   `Ctrl+Home/End`, `Alt+letra`, `Ctrl+espacio`, `Ctrl+\\`, composición IME
 - **Título de pestaña** vía OSC 0/1/2 y **campana** visual con `BEL`/OSC 777
 - **Búsqueda en scrollback** con `Ctrl+Shift+F` (`F3` siguiente, `Shift+F3` anterior)
-- Copia de selección con `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+Insert` cuando hay selección; sin selección, `Ctrl+C` sigue llegando al programa (interrumpe OpenCode/nvim)
+- Copia de selección con `Ctrl+C` / `Ctrl+Shift+C` / `Ctrl+Insert` cuando hay selección; sin selección, `Ctrl+C` envía `0x03` al programa (cancelación en TUI como OpenCode/nvim). En Windows, un proceso nativo lanzado bajo ConPTY puede ignorar ese byte; es una limitación del propio WezTerm/ConPTY, no del enlace: el byte se verifica con `npm run test:input` (13/13).
 
 ## Núcleo real de WezTerm en el Canvas
 
@@ -79,9 +79,12 @@ webview no ofrece WebGL2.
 
 La **sesión** siempre es un pane auténtico del mux de WezTerm. El dibujo se
 hace en la **GPU con WebGL2**: un atlas de glifos e instancias de quads
-(`drawArraysInstanced`) pintan las celdas que entrega el core; Canvas 2D queda
-solo como fallback. Verificado en el webview de VS Code con `readPixels`: el
-píxel central devuelve `30,30,46,255` (= `#1e1e2e`, el fondo de la config).
+(`drawArraysInstanced`) pintan las celdas que entrega el core; cada atributo
+por instancia usa `vertexAttribDivisor(loc, 1)` —sin él, los quads consumen
+celdas distintas por vértice y ni el texto ni el resaltado de selección se
+pintan bien—; Canvas 2D queda solo como fallback. Verificado en el webview de
+VS Code con `readPixels`: el fondo devuelve `30,30,46,255` y una celda
+seleccionada `#585b70`, sin pintar filas fuera de la rejilla.
 
 El backend GPU propio de `wezterm-gui` (shaders nativos OpenGL) **no** puede
 ejecutarse dentro de un webview sin una ventana nativa o un fork de VS Code;
@@ -110,7 +113,12 @@ protocolo del mux directamente:
   instantánea `get-text --escapes` cuando el pane cambia, con coalescencia de
   8 ms. El bridge queda como respaldo y un watchdog garantiza el primer
   repintado y la recuperación si el proxy muere: **no hay un `get-text` por
-  frame**. El fallback por CLI usa `send-text --no-paste`, para que OpenCode y
+  frame**. El watchdog espera 2 s cuando el enlace está vivo (antes podía
+  lanzar un proceso de ~500 ms cada 30 ms con el pane en reposo).
+  El proxy fuerza `WEZTERM_UNIX_SOCKET` al socket privado `mywezz.sock` y
+  borra `WEZTERM_PANE`: si heredaba el `gui-sock-*` de la GUI, escribía las
+  teclas en otro mux y `Ctrl+C` parecía no hacer nada.
+  El fallback por CLI usa `send-text --no-paste`, para que OpenCode y
   nvim reciban las teclas como teclas y no como un pegado invisible.
 - El enlace se abre antes que el bridge y las teclas tecleadas antes de recibir
   `ready` se encolan: no se pierde lo primero que escribes al abrir el perfil.

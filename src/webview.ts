@@ -88,10 +88,12 @@ export function openCanvas(
     snap.on("error", () => { snapshotPending = false; });
     snap.on("close", () => {
       snapshotPending = false;
+      // Marca el refresco aunque no cambiase: si no, el watchdog vuelve a
+      // lanzar un proceso por frame aunque el pane esté quiescente.
+      lastSnapshotAt = Date.now();
       const text = out.toString("utf8").replace(/[\r\n]+$/, "");
       if (text && text !== lastSnapshot) {
         lastSnapshot = text;
-        lastSnapshotAt = Date.now();
         post({ t: "write", data: text });
       }
     });
@@ -126,7 +128,7 @@ export function openCanvas(
           snapshot();
           fallbackTimer = setInterval(() => {
             if (pane === undefined) return;
-            if (link?.ready && Date.now() - lastSnapshotAt < 250) return;
+            if (link?.ready && Date.now() - lastSnapshotAt < 2000) return;
             snapshot();
           }, Math.max(pollMs, 30));
         }
@@ -357,7 +359,13 @@ function initGLShaders() {
   const attrs = [['a_pos',4,0],['a_uv',4,16],['a_fg',4,32],['a_bg',4,48],['a_flags',1,64]];
   for (const a of attrs) {
     const loc = gl.getAttribLocation(p, a[0]);
-    if (loc >= 0) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, a[1], gl.FLOAT, false, stride, a[2]); }
+    if (loc >= 0) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, a[1], gl.FLOAT, false, stride, a[2]);
+      // Sin divisor, cada vértice del quad consume una celda distinta y el
+      // render completo (incluido el color de selección) sale torcido.
+      gl.vertexAttribDivisor(loc, 1);
+    }
   }
   gl.bindVertexArray(null);
   glTex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, glTex);
@@ -1233,7 +1241,7 @@ window.addEventListener('copy', (e) => {
   if (!text) return;
   e.preventDefault();
   try { e.clipboardData && e.clipboardData.setData('text/plain', text); } catch (_) {}
-  vscode.postMessage({ t: 'copy', text });
+  vscode.postMessage({ t: 'clipboard', text });
   clearSelection();
 });
 
@@ -1267,7 +1275,7 @@ input.addEventListener('keydown', (e) => {
   );
   if (copyShortcut) {
     if (hasSelection()) {
-      vscode.postMessage({ t: 'copy', text: selectedText() });
+      vscode.postMessage({ t: 'clipboard', text: selectedText() });
       clearSelection();
     }
     e.preventDefault(); return;
@@ -1364,6 +1372,9 @@ window.addEventListener('message', (e) => {
     if (statusEl) statusEl.textContent = 'error: ' + msg.message;
   }
   draw();
+  // VS Code puede devolver el foco al contenedor al entregar mensajes; sin el
+  // input oculto enfocado, Ctrl+C no dispara keydown y parece "no hacer nada".
+  if (document.activeElement !== searchInput) input.focus();
 });
 
 measure();

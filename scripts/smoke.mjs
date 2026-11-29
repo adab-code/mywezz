@@ -125,11 +125,34 @@ if (webviewSrc.includes("new MuxLink(")) fail("webview.ts abre un proxy por Canv
 for (const needle of ["if (y < a.y || y > b.y) return false;", "const clamp = (v, max)"]) {
   if (!webviewSrc.includes(needle)) fail(`webview.ts sin protección de selección: ${needle}`);
 }
-for (const needle of ["bufferSubData", "hashRow", "sendInput", "globalStateKey", "const forward = mouseSgr", "window.addEventListener('copy'", "hasSelection()"]) {
+for (const needle of ["bufferSubData", "hashRow", "sendInput", "globalStateKey", "const forward = mouseSgr", "window.addEventListener('copy'", "hasSelection()", "gl.vertexAttribDivisor(loc, 1)", "gl.drawArraysInstanced("]) {
   if (!webviewSrc.includes(needle)) fail(`webview.ts sin ${needle}`);
 }
 if (webviewSrc.includes("if (mouseReport && !e.shiftKey)")) {
   fail("webview.ts sigue devolviendo el mousedown sin seleccionar cuando hay reporte de ratón");
+}
+if (webviewSrc.includes("t: 'copy'")) {
+  fail("webview.ts envía t:'copy', pero la extensión solo escucha t:'clipboard'");
+}
+if (!webviewSrc.includes("case \"clipboard\"")) {
+  fail("webview.ts no maneja el mensaje clipboard de la extensión");
+}
+if (!webviewSrc.includes("if (document.activeElement !== searchInput) input.focus()")) {
+  fail("webview.ts no recupera el foco del teclado al entregar mensajes");
+}
+const muxLinkSrc = fs.readFileSync(path.join(root, "src", "muxlink.ts"), "utf8");
+if (!muxLinkSrc.includes("WEZTERM_UNIX_SOCKET: this.socket") || !muxLinkSrc.includes("delete env.WEZTERM_PANE")) {
+  fail("muxlink.ts no fija el socket privado del proxy (Ctrl+C se envía a otro mux)");
+}
+const serverSrc = fs.readFileSync(path.join(root, "src", "mux.ts"), "utf8");
+if (!serverSrc.includes("Date.now() - lastProbeAt < 5000")) {
+  fail("mux.ts repite `cli list` en cada arranque");
+}
+if (!extSrc.includes("Date.now() - this.lastSnapshotAt < 2000")) {
+  fail("extension.ts puede lanzar get-text cada 30 ms con el pane en reposo");
+}
+if (!webviewSrc.includes("Date.now() - lastSnapshotAt < 2000")) {
+  fail("webview.ts puede lanzar get-text cada 30 ms con el pane en reposo");
 }
 if (!html.includes('id="perf"')) fail("HTML sin HUD de rendimiento");
 

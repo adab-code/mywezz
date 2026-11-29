@@ -100,7 +100,16 @@ class MuxLink {
         // privado del mux headless de la extensión.
         const socketLiteral = this.socket.replace(/\]\]/g, "]] .. ']]' .. [[");
         fs.writeFileSync(this.configPath, `return {\n  unix_domains = {\n    { name = "mywezz", socket_path = [[${socketLiteral}]] },\n  },\n}\n`, "utf8");
-        const env = { ...process.env, WEZTERM_CONFIG_FILE: this.configPath };
+        // `WEZTERM_UNIX_SOCKET` gana a `unix_domains` en el cliente de WezTerm.
+        // Si el host de extensiones lo heredó (GUI de WezTerm), el proxy se iba a
+        // otro mux y escribía los PDU en un pane inexistente: Ctrl+C se perdía.
+        // Forzamos el socket privado y limpiamos el pane heredado.
+        const env = {
+            ...process.env,
+            WEZTERM_CONFIG_FILE: this.configPath,
+            WEZTERM_UNIX_SOCKET: this.socket,
+        };
+        delete env.WEZTERM_PANE;
         this.proxy = (0, child_process_1.spawn)(this.wezterm, ["cli", "--prefer-mux", "--no-auto-start", "proxy"], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
         // `ready` debe significar "el proxy existe", no "ha llegado un frame".
         // Si solo se activaba al recibir stdout, un pane en reposo hacía que todo
