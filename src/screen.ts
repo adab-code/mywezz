@@ -185,15 +185,13 @@ export class ScreenDiff {
     return { start, end: Math.max(start, end) };
   }
 
-  /** Posición del cursor del editor de OpenCode: justo detrás del último
-   *  carácter del cuadro de texto. `get-text` no incluye la posición real del
-   *  cursor, así que ésta es la mejor aproximación y mantiene el parpadeo
-   *  dentro del cuadro en lugar de mandarlo al final de la pantalla. */
+  /** Posición del caret, deducida de la instantánea (WezTerm `get-text` no
+   *  incluye la posición real del cursor). En OpenCode se coloca en el cuadro
+   *  de texto; en un shell normal, justo detrás del último carácter escrito. */
   private editorCursor(): { row: number; col: number } | undefined {
+    // 1) OpenCode: fila con borde de caja.
     for (let r = 0; r < this.rows; r++) {
       const cells = this.previous[r] ?? [];
-      // Solo OpenCode dibuja el borde de la caja; en un shell normal no
-      // interferimos con la posición que el propio emulador ya tiene.
       if (!cells.some((cell) => isBoxChar(cell.ch))) continue;
       const bounds = this.rowBounds(r);
       if (!bounds) continue;
@@ -203,11 +201,23 @@ export class ScreenDiff {
         (cell) => cell.sgr.includes(";7m") || cell.sgr === "\x1b[7m"
       );
       if (reverse >= 0) return { row: r, col: Math.min(this.cols - 1, reverse) };
-      let last = bounds.start;
+      let last = -1;
       for (let c = bounds.start; c <= bounds.end; c++) {
         if (cells[c]?.ch?.trim()) last = c;
       }
+      // Una fila del cuadro que solo tiene el borde no es el prompt: seguir
+      // buscando evita mandar el caret al final de la pantalla (col 132).
+      if (last < 0) continue;
       return { row: r, col: Math.min(this.cols - 1, last + 1) };
+    }
+    // 2) Shell normal: última fila con contenido, tras su último carácter.
+    for (let r = this.rows - 1; r >= 0; r--) {
+      const cells = this.previous[r] ?? [];
+      for (let c = this.cols - 1; c >= 0; c--) {
+        if (cells[c]?.ch?.trim()) {
+          return { row: r, col: Math.min(this.cols - 1, c + 1) };
+        }
+      }
     }
     return undefined;
   }
@@ -405,7 +415,10 @@ export class ScreenDiff {
       }
     }
     this.previous = grid;
-    const patch = wrote ? "\x1b[0m" + out.join("") : "";
+    // Guardar/restaurar alrededor del diff es imprescindible: cada `\x1b[H`
+    // mueve el caret de xterm.js. Sin esto, el cursor acaba en la última celda
+    // repintada (o se pierde) y no parpadea donde el usuario está escribiendo.
+    const patch = wrote ? "\x1b[s\x1b[0m" + out.join("") + "\x1b[u" : "";
     return { patch, cursor: this.editorCursor() };
   }
 }

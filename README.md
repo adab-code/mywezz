@@ -55,10 +55,14 @@ VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS 
   caja: ni el borde `┃` ni las líneas de fondo quedan sombreadas, y un arrastre
   horizontal no se extiende a la fila de abajo. `Shift+flechas` sigue
   funcionando también. Al copiar aparece un aviso `Copiado` en verde durante
-  1,2 s, y el diff ya no oculta el cursor: la posición se deduce del cuadro de
-  texto y se recoloca tras cada repintado, así que el parpadeo se ve dentro
-  del cuadro. La barra superior de pestañas se reserva íntegramente al TUI:
-  clic simple, doble y triple llegan siempre a OpenCode.
+  1,2 s, y el diff no mueve el caret: lo envuelve en `\x1b[s … \x1b[u` para
+  que xterm.js conserve la posición que le damos. Esa posición se lee de
+  `wezterm cli list --format json` (`cursor_x`/`cursor_y`/`cursor_visibility`),
+  así que el caret parpadea exactamente donde escribe OpenCode y también en un
+  shell normal. Para que VS Code lo parpadee hay que dejar
+  `terminal.integrated.cursorBlinking: true` en `settings.json`. La barra
+  superior de pestañas se reserva íntegramente al TUI: clic simple, doble y
+  triple llegan siempre a OpenCode.
 - **Resaltado al pasar el cursor (hover) y clics dentro de OpenCode:** lo
   proporciona el puente de ratón de esta extensión. Se comprobó con
   instrumentación que VS Code **no entrega ningún evento de ratón** al

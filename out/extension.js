@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.listPanes = listPanes;
+exports.listPaneCursor = listPaneCursor;
 exports.activate = activate;
 exports.deactivate = deactivate;
 const vscode = __importStar(require("vscode"));
@@ -153,7 +154,10 @@ class WezTermPty {
     screen = new screen_1.ScreenDiff();
     selection;
     cursor;
-    lastCursor;
+    cursorPollAt = 0;
+    cursorPollBusy = false;
+    lastCursorSeq;
+    lastCursorVisible;
     noticeTimer;
     resizeTimer;
     sizeChain = Promise.resolve();
@@ -251,7 +255,7 @@ class WezTermPty {
         // arrastre. El ratón del TUI lo inyecta este puente directamente en el mux,
         // así que no hay que activar ?1003h/?1006h aquí. Si se activaran, arrastrar
         // sólo produciría el resaltado azul del TUI y Ctrl+C no copiaría nada.
-        this.writeEmitter.fire("\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?1015l");
+        this.writeEmitter.fire("\x1b[?25h\x1b[?1000l\x1b[?1001l\x1b[?1002l\x1b[?1003l\x1b[?1004l\x1b[?1006l\x1b[?1015l");
     }
     close() {
         this.disposed = true;
@@ -426,6 +430,9 @@ class WezTermPty {
             return;
         this.snapshotPending = true;
         const pane = this.pane;
+        // El caret puede moverse sin que cambie ningún carácter: hay que sondearlo
+        // aunque la instantánea sea idéntica a la anterior.
+        this.pollCursor(pane);
         const env = { ...process.env, WEZTERM_UNIX_SOCKET: this.socket, WEZTERM_PANE: "0" };
         const child = (0, child_process_1.spawn)(this.wezterm, ["cli", "--prefer-mux", "--no-auto-start", "get-text",
             "--pane-id", String(pane), "--escapes"], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -447,26 +454,52 @@ class WezTermPty {
     send(msg) {
         this.child?.stdin?.write(JSON.stringify(msg) + "\n");
     }
+    /** WezTerm expone la posición real del caret en `cli list --format json`
+     *  (`cursor_x`, `cursor_y`, `cursor_visibility`). `get-text` no la incluye,
+     *  así que es la única forma de que xterm.js parpadee exactamente donde el
+     *  TUI está escribiendo, dentro y fuera de OpenCode. */
+    pollCursor(pane) {
+        const now = Date.now();
+        if (this.cursorPollBusy || now - this.cursorPollAt < 80 || this.disposed)
+            return;
+        this.cursorPollAt = now;
+        this.cursorPollBusy = true;
+        listPaneCursor(this.wezterm, this.socket, pane).then((pos) => {
+            this.cursorPollBusy = false;
+            if (this.disposed || !pos)
+                return;
+            const visible = pos.visibility !== "Hidden";
+            if (visible !== this.lastCursorVisible) {
+                this.writeEmitter.fire(visible ? "\x1b[?25h" : "\x1b[?25l");
+                this.lastCursorVisible = visible;
+            }
+            // El parche diferencial guarda/restaura el cursor, así que este movimiento
+            // sobrevive a los repintados y no pelea con las celdas dibujadas.
+            const seq = `\x1b[${pos.y + 1};${pos.x + 1}H`;
+            if (seq !== this.lastCursorSeq) {
+                this.writeEmitter.fire(seq);
+                this.lastCursorSeq = seq;
+            }
+            if (process.env.WEZTERM_PANE_DEBUG_CURSOR) {
+                outputChannel.appendLine(`[caret] real=${pos.x},${pos.y} visible=${visible} seq=${JSON.stringify(seq)}`);
+            }
+        });
+    }
     /** Repintado diferencial: el bridge entrega la pantalla completa, pero solo
      *  se escriben las celdas cambiadas. Nunca se borra la pantalla ni se envían
      *  saltos de línea, para no romper TUI de pantalla completa (OpenCode/nvim). */
     emitSnapshot(data) {
         const { patch, cursor } = this.screen.render(data);
+        // El parche ya envuelve sus movimientos absolutos en `\x1b[s ... \x1b[u`,
+        // así que xterm.js recupera la posición que el propio TUI le dio. No debemos
+        // mover el caret nosotros: hacerlo lo saca del cuadro (y del prompt) y
+        // rompe el parpadeo tanto en OpenCode como en un shell normal.
         if (patch)
             this.writeEmitter.fire(patch);
         if (cursor)
             this.cursor = cursor;
-        // get-text no incluye la posición del cursor y este WezTerm no expone
-        // get-cursor-pos por CLI: ScreenDiff la deduce del cuadro de texto. La
-        // recolocamos tras cada diff (los \x1b[H del parche lo mueven) y también
-        // cuando el cursor se movió sin que cambiara ninguna celda.
-        const pos = this.cursor;
-        if (pos && (patch ||
-            !this.lastCursor ||
-            this.lastCursor.row !== pos.row ||
-            this.lastCursor.col !== pos.col)) {
-            this.writeEmitter.fire(`\x1b[${pos.row + 1};${pos.col + 1}H\x1b[?25h`);
-            this.lastCursor = pos;
+        if (process.env.WEZTERM_PANE_DEBUG_CURSOR) {
+            outputChannel.appendLine(`[caret] patch=${patch.length} pos=${cursor ? `${cursor.row},${cursor.col}` : "-"} (no movido)`);
         }
         if (process.env.WEZTERM_PANE_PERF) {
             const now = Date.now();
@@ -650,6 +683,46 @@ function listPanes(wezterm, socket) {
                     }];
             }).filter((p) => Number.isFinite(p.pane));
             finish(panes);
+        });
+    });
+}
+/** Posición del caret de un pane, leída del JSON de `cli list`. Coordenadas
+ *  base 0 dentro del pane; `cursor_visibility` dice si debe parpadear o no. */
+function listPaneCursor(wezterm, socket, pane) {
+    return new Promise((resolve) => {
+        const env = { ...process.env };
+        env.WEZTERM_UNIX_SOCKET = socket;
+        delete env.WEZTERM_PANE;
+        const child = (0, child_process_1.spawn)(wezterm, ["cli", "--prefer-mux", "--no-auto-start", "list", "--format", "json"], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        let stdout = "";
+        let done = false;
+        const finish = (pos) => {
+            if (done)
+                return;
+            done = true;
+            clearTimeout(timer);
+            if (child.exitCode === null)
+                child.kill();
+            resolve(pos);
+        };
+        const timer = setTimeout(() => finish(undefined), 5000);
+        child.stdout?.on("data", (chunk) => { stdout += chunk.toString("utf8"); });
+        child.on("error", () => finish(undefined));
+        child.on("exit", () => {
+            try {
+                const rows = JSON.parse(stdout);
+                const row = rows.find((r) => r.pane_id === pane);
+                if (row && Number.isFinite(row.cursor_x) && Number.isFinite(row.cursor_y)) {
+                    finish({
+                        x: row.cursor_x,
+                        y: row.cursor_y,
+                        visibility: row.cursor_visibility ?? "Visible",
+                    });
+                    return;
+                }
+            }
+            catch { /* JSON todavía no disponible */ }
+            finish(undefined);
         });
     });
 }

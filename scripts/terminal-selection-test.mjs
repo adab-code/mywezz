@@ -30,10 +30,19 @@ assert.ok(patched.includes("48;2;88;91;112"), "falta el resaltado de selección"
 assert.ok(patched.includes("\x1b[3;5H"), "falta la posición absoluta de la celda");
 const frame = screen.render(snapshot);
 assert.deepStrictEqual(frame.cursor, { row: 2, col: 13 }, "el cursor no quedó en el cuadro");
-assert.ok(!frame.patch.includes("\x1b[?25l"), "el diff oculta el cursor del TUI");
+assert.ok(patched.startsWith("\x1b[s"), "el diff no guarda el cursor");
+assert.ok(patched.endsWith("\x1b[u"), "el diff no restaura el cursor");
+assert.ok(!patched.includes("\x1b[?25l"), "el diff oculta el cursor del TUI");
+assert.ok(!patched.includes("\x1b[?25h"), "el diff reinicia el parpadeo en cada snapshot");
 assert.strictEqual(screen.cellAt(2, 4).ch, "P", "no se puede restaurar una celda del aviso");
 screen.setSelection(undefined);
 const cleared = screen.render(snapshot).patch;
 assert.ok(!cleared.includes("48;2;88;91;112"), "el resaltado no se quitó");
 
-console.log("terminal-selection: 4/4 OK");
+// En un shell normal (sin caja) el caret va tras el último carácter escrito.
+const shell = new ScreenDiff();
+shell.resize(40, 6);
+const shellFrame = shell.render("\x1b[1;1Hprompt\x1b[2;1H> hola");
+assert.deepStrictEqual(shellFrame.cursor, { row: 1, col: 6 }, "caret del shell fuera de sitio");
+
+console.log("terminal-selection: 5/5 OK");
