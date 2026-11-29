@@ -7,6 +7,7 @@ import { readWezTermConfig } from "./config";
 import { resolveWezTermSocket } from "./socket";
 import { ScreenDiff } from "./screen";
 import { ensurePaneHelpers, releasePaneHelpers } from "./resize";
+import { MuxLink } from "./muxlink";
 
 export interface PaneInfo {
   pane: number;
@@ -108,10 +109,17 @@ class WezTermPty implements vscode.Pseudoterminal {
   private disposed = false;
   private scrollbackDone = false;
   private pendingWrite: string | undefined;
+  private pendingInput = "";
+  private inputTimer: NodeJS.Timeout | undefined;
   private scrollbackTimeout: NodeJS.Timeout | undefined;
+  private perfSnapshots = 0;
+  private perfLastAt = 0;
   private screen = new ScreenDiff();
   private resizeTimer: NodeJS.Timeout | undefined;
   private sizeChain: Promise<void> = Promise.resolve();
+  private link?: MuxLink;
+  private lastSnapshot = "";
+  private snapshotPending = false;
 
   onDidWrite = this.writeEmitter.event;
   onDidClose = this.closeEmitter.event;
@@ -129,8 +137,13 @@ class WezTermPty implements vscode.Pseudoterminal {
     this.screen.resize(initialDimensions?.columns ?? 80, initialDimensions?.rows ?? 24);
     const env = { ...process.env };
     env.WEZTERM_PANE_EXE = this.wezterm;
+    // Los panes nuevos usan el enlace persistente: el sondeo del bridge queda
+    // como salvavidas lento. Al enganchar conservamos el sondeo original para
+    // no interferir con la carga del scrollback.
     env.WEZTERM_PANE_POLL_MS = String(
-      vscode.workspace.getConfiguration("weztermPane").get<number>("pollMs") ?? 30
+      this.attachPane !== undefined
+        ? vscode.workspace.getConfiguration("weztermPane").get<number>("pollMs") ?? 30
+        : 60000
     );
     // Usamos el socket del mux propio, nunca el `gui-sock-*` de la GUI.
     env.WEZTERM_UNIX_SOCKET = this.socket;
@@ -173,6 +186,8 @@ class WezTermPty implements vscode.Pseudoterminal {
 
   close(): void {
     this.disposed = true;
+    this.link?.dispose();
+    this.link = undefined;
     if (this.resizeTimer) {
       clearTimeout(this.resizeTimer);
       this.resizeTimer = undefined;
@@ -181,6 +196,11 @@ class WezTermPty implements vscode.Pseudoterminal {
       clearTimeout(this.scrollbackTimeout);
       this.scrollbackTimeout = undefined;
     }
+    if (this.inputTimer) {
+      clearTimeout(this.inputTimer);
+      this.inputTimer = undefined;
+    }
+    this.pendingInput = "";
     if (this.pane !== undefined) {
       this.send({ t: "kill", pane: this.pane });
       void releasePaneHelpers(this.wezterm, this.socket, this.pane).catch((err) =>
@@ -224,9 +244,54 @@ class WezTermPty implements vscode.Pseudoterminal {
   }
 
   handleInput(data: string): void {
-    if (this.pane !== undefined) {
+    if (this.pane === undefined) return;
+    if (this.link?.ready && this.link.write(this.pane, data)) return;
+    // Fallback: cada `input` del bridge lanza un `wezterm cli send-text`.
+    // Las teclas de control van directas; el texto normal se agrupa.
+    if (/[\r\n\t\u0000-\u0003\u0007\u000b\u000c\u001b\u007f]/.test(data)) {
+      this.flushInput();
       this.send({ t: "input", pane: this.pane, data });
+      return;
     }
+    this.pendingInput += data;
+    if (!this.inputTimer) this.inputTimer = setTimeout(() => this.flushInput(), 8);
+  }
+
+  private flushInput(): void {
+    if (this.inputTimer) {
+      clearTimeout(this.inputTimer);
+      this.inputTimer = undefined;
+    }
+    if (this.pendingInput && this.pane !== undefined &&
+        !(this.link?.ready && this.link.write(this.pane, this.pendingInput))) {
+      this.send({ t: "input", pane: this.pane, data: this.pendingInput });
+    }
+    this.pendingInput = "";
+  }
+
+  /** Obtiene la pantalla bajo demanda cuando el mux notifica cambios. */
+  private snapshot(): void {
+    if (this.pane === undefined || this.snapshotPending || this.disposed) return;
+    this.snapshotPending = true;
+    const pane = this.pane;
+    const env = { ...process.env, WEZTERM_UNIX_SOCKET: this.socket, WEZTERM_PANE: "0" };
+    const child = spawn(
+      this.wezterm,
+      ["cli", "--prefer-mux", "--no-auto-start", "get-text",
+       "--pane-id", String(pane), "--escapes"],
+      { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }
+    );
+    let out = Buffer.alloc(0);
+    child.stdout?.on("data", (b: Buffer) => { out = Buffer.concat([out, b]); });
+    child.on("error", () => { this.snapshotPending = false; });
+    child.on("close", () => {
+      this.snapshotPending = false;
+      const text = out.toString("utf8").replace(/[\r\n]+$/, "");
+      if (text && text !== this.lastSnapshot) {
+        this.lastSnapshot = text;
+        this.emitSnapshot(text);
+      }
+    });
   }
 
   private send(msg: unknown): void {
@@ -239,6 +304,18 @@ class WezTermPty implements vscode.Pseudoterminal {
   private emitSnapshot(data: string): void {
     const patch = this.screen.render(data);
     if (patch) this.writeEmitter.fire(patch);
+    if (process.env.WEZTERM_PANE_PERF) {
+      const now = Date.now();
+      if (!this.perfLastAt) this.perfLastAt = now;
+      this.perfSnapshots++;
+      if (now - this.perfLastAt >= 5000) {
+        outputChannel.appendLine(
+          `[perf] ${(this.perfSnapshots * 1000 / (now - this.perfLastAt)).toFixed(1)} snapshots/s`
+        );
+        this.perfSnapshots = 0;
+        this.perfLastAt = now;
+      }
+    }
   }
 
   private flushPendingWrite(): void {
@@ -274,6 +351,10 @@ class WezTermPty implements vscode.Pseudoterminal {
           this.pane = evt.pane;
           lastPane = evt.pane;
           this.queueResize();
+          if (this.attachPane === undefined && !this.link) {
+            this.link = new MuxLink(this.wezterm, this.socket, () => this.snapshot());
+            this.snapshot();
+          }
           if (this.attachPane !== undefined && !this.scrollbackDone) {
             // Al enganchar, pintamos primero la historia y luego la pantalla.
             this.send({ t: "scrollback", pane: evt.pane, from: -20000, to: -1 });

@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 const root = path.resolve(import.meta.dirname, "..");
 const fail = (msg) => { console.error("SMOKE FAIL:", msg); process.exit(1); };
 
-for (const f of ["out/extension.js", "out/webview.js", "out/config.js", "out/screen.js", "out/resize.js", "out/mux.js", "bridge/wezterm-bridge.exe", "wasm-pkg/wezterm_wasm_bg.wasm"]) {
+for (const f of ["out/extension.js", "out/webview.js", "out/config.js", "out/screen.js", "out/resize.js", "out/mux.js", "out/muxlink.js", "bridge/wezterm-bridge.exe", "wasm-pkg/wezterm_wasm_bg.wasm"]) {
   if (!fs.existsSync(path.join(root, f))) fail(`falta ${f}`);
 }
 
@@ -70,6 +70,12 @@ const resize = await import(pathToFileURL(path.join(root, "out", "resize.js")).h
 for (const name of ["cliRaw", "firstPaneSize", "listPaneRows", "paneSize", "ensurePaneHelpers", "releasePaneHelpers"]) {
   if (typeof resize[name] !== "function") fail(`resize.js sin ${name}`);
 }
+const muxlink = await import(pathToFileURL(path.join(root, "out", "muxlink.js")).href);
+if (typeof muxlink.MuxLink !== "function") fail("muxlink.js sin MuxLink");
+const linkSrc = fs.readFileSync(path.join(root, "src", "muxlink.ts"), "utf8");
+for (const needle of ['"proxy"', "WRITE_TO_PANE", "RENDER_CHANGES", "WEZTERM_CONFIG_FILE", "unix_domains"]) {
+  if (!linkSrc.includes(needle)) fail(`muxlink.ts sin "${needle}"`);
+}
 const mux = await import(pathToFileURL(path.join(root, "out", "mux.js")).href);
 for (const name of ["ensureMuxServer", "muxSocket"]) {
   if (typeof mux[name] !== "function") fail(`mux.js sin ${name}`);
@@ -88,8 +94,18 @@ const extSrc = fs.readFileSync(path.join(root, "src", "extension.ts"), "utf8");
 if (!extSrc.includes('t: "resize"')) fail("extension.ts no envía resize al bridge");
 if (extSrc.includes("resizeMuxWindow")) fail("extension.ts aún depende del resize de ventana");
 if (!extSrc.includes('env.WEZTERM_PANE = "0"')) fail("extension.ts no fija el pane de origen del mux headless");
+if (!extSrc.includes("flushInput()") || !extSrc.includes("pendingInput")) {
+  fail("extension.ts no agrupa el input (send-text por tecla)");
+}
+if (!extSrc.includes("new MuxLink") || !extSrc.includes("private snapshot()")) {
+  fail("extension.ts no usa el enlace persistente al mux");
+}
 const webviewSrc = fs.readFileSync(path.join(root, "src", "webview.ts"), "utf8");
 if (!webviewSrc.includes('env.WEZTERM_PANE = "0"')) fail("webview.ts no fija el pane de origen del mux headless");
+for (const needle of ["bufferSubData", "hashRow", "sendInput", "globalStateKey"]) {
+  if (!webviewSrc.includes(needle)) fail(`webview.ts sin ${needle}`);
+}
+if (!html.includes('id="perf"')) fail("HTML sin HUD de rendimiento");
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 if (!pkg.contributes.terminal?.profiles?.some((p) => p.id === "weztermPane.profile")) fail("sin perfil de terminal");

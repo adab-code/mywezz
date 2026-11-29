@@ -104,12 +104,14 @@ async function splitHelper(wezterm, socket, pane, side) {
 }
 /** Garantiza que el pane tenga un hermano a la derecha y otro debajo. Los
  *  reutiliza si ya existen (p. ej. al enganchar tras recargar VS Code). */
+/** Devuelve `true` si este llamador creó los auxiliares (y por tanto debe
+ *  liberarlos al cerrar); `false` si ya existían y los está reutilizando. */
 async function ensurePaneHelpers(wezterm, socket, pane) {
     const known = helperIds.get(pane);
     if (known) {
         const current = await listPaneRows(wezterm, socket);
         if (current.some((r) => r.pane === known.right) && current.some((r) => r.pane === known.bottom)) {
-            return;
+            return false;
         }
         helperIds.delete(pane); // un auxiliar murió: se crea de nuevo
     }
@@ -128,6 +130,7 @@ async function ensurePaneHelpers(wezterm, socket, pane) {
         throw new Error(`No se pudieron crear los panes auxiliares del pane #${pane}`);
     }
     helperIds.set(pane, { right, bottom });
+    return true;
 }
 /** Limpieza al cerrar el terminal de VS Code. */
 async function releasePaneHelpers(wezterm, socket, pane) {

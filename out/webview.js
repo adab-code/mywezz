@@ -37,6 +37,8 @@ exports.openCanvas = openCanvas;
 const vscode = __importStar(require("vscode"));
 const child_process_1 = require("child_process");
 const path = __importStar(require("path"));
+const resize_1 = require("./resize");
+const muxlink_1 = require("./muxlink");
 function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket) {
     const panel = vscode.window.createWebviewPanel("weztermCanvas", attachPane !== undefined ? `WezTerm #${attachPane} (Canvas)` : "WezTerm (Canvas)", vscode.ViewColumn.Active, {
         enableScripts: true,
@@ -48,7 +50,9 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
     });
     const env = { ...process.env };
     env.WEZTERM_PANE_EXE = wezterm;
-    env.WEZTERM_PANE_POLL_MS = String(pollMs);
+    // El Canvas usa el enlace persistente al mux: el sondeo del bridge queda
+    // como salvavidas muy lento, no como bucle principal de renderizado.
+    env.WEZTERM_PANE_POLL_MS = String(Math.max(pollMs, 60000));
     if (socket)
         env.WEZTERM_UNIX_SOCKET = socket;
     else
@@ -57,9 +61,33 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
     env.WEZTERM_PANE = "0";
     let child;
     let pane;
+    let ownsHelpers = false;
     let pendingScrollback;
     let readBuffer = "";
+    let link;
+    let lastSnapshot = "";
+    let snapshotPending = false;
     const post = (msg) => panel.webview.postMessage(msg);
+    // Instantánea bajo demanda: sustituye el `get-text` periódico por una
+    // llamada cada vez que el mux notifica un cambio de render.
+    const snapshot = () => {
+        if (pane === undefined || snapshotPending)
+            return;
+        snapshotPending = true;
+        const snap = (0, child_process_1.spawn)(wezterm, ["cli", "--prefer-mux", "--no-auto-start", "get-text",
+            "--pane-id", String(pane), "--escapes"], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        let out = Buffer.alloc(0);
+        snap.stdout?.on("data", (b) => { out = Buffer.concat([out, b]); });
+        snap.on("error", () => { snapshotPending = false; });
+        snap.on("close", () => {
+            snapshotPending = false;
+            const text = out.toString("utf8").replace(/[\r\n]+$/, "");
+            if (text && text !== lastSnapshot) {
+                lastSnapshot = text;
+                post({ t: "write", data: text });
+            }
+        });
+    };
     child = (0, child_process_1.spawn)(bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
     child.stdout?.on("data", (buf) => {
         readBuffer += buf.toString("utf8");
@@ -78,6 +106,21 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
             if (evt.t === "ready" && evt.pane !== undefined) {
                 pane = evt.pane;
                 post({ t: "ready", pane });
+                if (socket && !link) {
+                    link = new muxlink_1.MuxLink(wezterm, socket, snapshot);
+                    snapshot();
+                }
+                // El bridge intenta el resize nada más crear el pane, cuando todavía
+                // no tiene hermanos. Con los auxiliares en sitio pedimos un segundo
+                // resize para que el tamaño sea exacto también en el Canvas.
+                if (socket) {
+                    void (0, resize_1.ensurePaneHelpers)(wezterm, socket, pane)
+                        .then((created) => {
+                        ownsHelpers = created;
+                        post({ t: "resizeNow" });
+                    })
+                        .catch((err) => post({ t: "error", message: String(err) }));
+                }
                 if (pendingScrollback) {
                     child?.stdin?.write(JSON.stringify({ t: "scrollback", pane, ...pendingScrollback }) + "\n");
                     pendingScrollback = undefined;
@@ -120,7 +163,7 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
                 }
                 break;
             case "input":
-                if (pane !== undefined) {
+                if (pane !== undefined && !(link?.ready && link.write(pane, msg.data))) {
                     child?.stdin?.write(JSON.stringify({ t: "input", pane, data: msg.data }) + "\n");
                 }
                 break;
@@ -168,8 +211,12 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
         }
     });
     panel.onDidDispose(() => {
+        link?.dispose();
         if (pane !== undefined) {
             child?.stdin?.write(JSON.stringify({ t: "kill", pane }) + "\n");
+            if (ownsHelpers && socket) {
+                void (0, resize_1.releasePaneHelpers)(wezterm, socket, pane).catch(() => undefined);
+            }
         }
         child?.kill();
     });
@@ -191,6 +238,7 @@ function getHtml(wasmJs, cspSource, theme) {
   canvas { display: block; width: 100%; height: 100%; cursor: text; }
   #focus { position: absolute; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; border: 0; }
   #status { position: absolute; top: 0; right: 8px; font: 10px sans-serif; color: #6c7086; opacity: .75; pointer-events: none; }
+  #perf { display: none; position: absolute; bottom: 4px; right: 8px; font: 10px monospace; color: #a6e3a1; background: #0009; padding: 2px 5px; border-radius: 3px; pointer-events: none; }
   #searchbar { display: none; position: absolute; top: 4px; left: 8px; align-items: center; gap: 6px; background: ${theme.background}; border: 1px solid ${theme.selectionBg}; border-radius: 3px; padding: 3px 6px; font: 12px sans-serif; color: ${theme.foreground}; z-index: 2; }
   #searchbar input { background: transparent; border: 0; outline: 0; color: ${theme.foreground}; font: 12px sans-serif; width: 260px; }
   #searchCount { opacity: .7; white-space: nowrap; }
@@ -199,10 +247,27 @@ function getHtml(wasmJs, cspSource, theme) {
 <body>
 <canvas id="screen"></canvas>
 <div id="status">cargando núcleo WezTerm…</div>
+<div id="perf"></div>
 <div id="searchbar"><input id="searchInput" type="text" autocomplete="off" spellcheck="false" placeholder="Buscar en scrollback (F3)"><span id="searchCount"></span></div>
 <input id="focus" type="text" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
 <script nonce="${nonce}">
 const vscode = acquireVsCodeApi();
+const PERF = ${process.env.WEZTERM_PANE_PERF ? "true" : "false"};
+
+// ── Entrada agrupada: un proceso send-text por ráfaga, no por tecla ──
+let pendingInput = '', inputTimer = 0;
+function flushInput() {
+  if (inputTimer) { clearTimeout(inputTimer); inputTimer = 0; }
+  if (pendingInput) { vscode.postMessage({ t: 'input', data: pendingInput }); pendingInput = ''; }
+}
+function sendInput(data) {
+  if (!data) return;
+  if (/[\\r\\n\\t\\x00-\\x03\\x07\\x0b\\x0c\\x1b\\x7f]/.test(data)) {
+    flushInput(); vscode.postMessage({ t: 'input', data }); return;
+  }
+  pendingInput += data;
+  if (!inputTimer) inputTimer = window.setTimeout(flushInput, 8);
+}
 
 // ── Renderer GPU (WebGL2): dibuja las celdas del core con un atlas ──
 const GL_VS = '#version 300 es\\n' +
@@ -263,7 +328,8 @@ function initGLShaders() {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  glLoc = { res: gl.getUniformLocation(p,'u_res'), atlas: gl.getUniformLocation(p,'u_atlas') };
+  glLoc = { res: gl.getUniformLocation(p,'u_res'), atlas: gl.getUniformLocation(p,'u_atlas'),
+    prog: p, vs, fs };
   gl.useProgram(p); gl.uniform1i(glLoc.atlas, 0);
   gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND);
   return true;
@@ -283,6 +349,12 @@ function rgba(c) {
 function uploadAtlas() {
   gl.bindTexture(gl.TEXTURE_2D, glTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlasCanvas);
+  const err = gl.getError();
+  if (err !== gl.NO_ERROR) {
+    console.warn('[wezterm gl] atlas', err);
+    atlasDirty = true;
+    return;
+  }
   atlasDirty = false;
 }
 function ensureAtlas() {
@@ -311,37 +383,102 @@ function glyph(ch, bold, italic) {
   const g = { u0:x/ATLAS_SIZE, v0:y/ATLAS_SIZE, u1:(x+glyphW)/ATLAS_SIZE, v1:(y+glyphH)/ATLAS_SIZE };
   glyphCache.set(key, g); atlasDirty = true; return g;
 }
-let instances = [];
-function quad(arr, x, y, w, h, fg, bg, g, flags) {
-  const f = fg || [1,1,1,1], b = bg || [0,0,0,1], uv = g || glyphCache.get('');
-  arr.push(x,y,w,h, uv.u0,uv.v0,uv.u1,uv.v1, f[0],f[1],f[2],f[3], b[0],b[1],b[2],b[3], flags || 0);
+// Buffer de instancias persistente: solo se reescriben/suben las filas que
+// cambiaron. Antes se reconstruía y subía la pantalla completa en cada frame.
+let gpuData = null, gpuRows = [], gpuBytes = 0, gpuCols = 0, gpuRowsCount = 0;
+let lastGlobal = '', perfFrames = [], lastPerfAt = 0, frameCost = 0;
+let snapMs = 0, lastWriteAt = 0, lastPixelCheck = 0, glPixelSample = null;
+const perfEl = document.getElementById('perf');
+if (PERF && perfEl) perfEl.style.display = 'block';
+
+function hashColor(c) {
+  const v = rgba(c);
+  return (((v[0]*255)|0) << 16) | (((v[1]*255)|0) << 8) | ((v[2]*255)|0);
 }
-function pushQuad(x, y, w, h, fg, bg, g, flags) { quad(instances, x, y, w, h, fg, bg, g, flags); }
-function pushText(text, x, y, color) {
-  const c = rgba(color), b = rgba(BG);
-  for (let i = 0; i < text.length; i++) pushQuad(x + i * charW, y, charW, charH, c, b, glyph(text.charAt(i), false, false), 0);
+function hashRow(row) {
+  if (!row) return 0;
+  let h = 2166136261;
+  for (let x = 0; x < cols; x++) {
+    const c = row[x]; if (!c) continue;
+    h = Math.imul(h ^ (c.ch || ' ').charCodeAt(0), 16777619);
+    h = Math.imul(h ^ hashColor(c.fg || FG), 16777619);
+    h = Math.imul(h ^ hashColor(c.bg || BG), 16777619);
+    h = Math.imul(h ^ ((c.bold?1:0)|(c.italic?2:0)|(c.underline?4:0)|(c.reverse?8:0)|(c.link?16:0)), 16777619);
+  }
+  return h >>> 0;
+}
+function globalStateKey() {
+  const sel = selStart && selEnd ? selStart.x + ',' + selStart.y + '-' + selEnd.x + ',' + selEnd.y : '-';
+  return [cursorX, cursorY, cursorStyle, cursorVisible && cursorBlink && blinkOn ? 1 : 0,
+    viewOffset, sel, searchMatches.length, searchIndex, bellUntil > Date.now() ? 1 : 0].join('|');
+}
+function writeQuad(p, x, y, w, h, fg, bg, g, flags) {
+  const f = fg || [1,1,1,1], b = bg || [0,0,0,1], uv = g || glyphCache.get('');
+  gpuData[p++]=x; gpuData[p++]=y; gpuData[p++]=w; gpuData[p++]=h;
+  gpuData[p++]=uv.u0; gpuData[p++]=uv.v0; gpuData[p++]=uv.u1; gpuData[p++]=uv.v1;
+  gpuData[p++]=f[0]; gpuData[p++]=f[1]; gpuData[p++]=f[2]; gpuData[p++]=f[3];
+  gpuData[p++]=b[0]; gpuData[p++]=b[1]; gpuData[p++]=b[2]; gpuData[p++]=b[3];
+  gpuData[p++]=flags || 0;
+  return p;
+}
+function glStatus(tag) {
+  if (!PERF || !perfEl) return;
+  const err = gl.getError();
+  if (err !== gl.NO_ERROR) console.warn('[wezterm gl]', tag, err);
+}
+function assertGLFrame() {
+  if (!PERF || !perfEl) return;
+  const p = glProg;
+  let ok = gl.getProgramParameter(p, gl.LINK_STATUS);
+  let stage = 'program';
+  if (ok) {
+    stage = 'vertex';
+    ok = gl.getShaderParameter(glLoc.vs, gl.COMPILE_STATUS);
+  }
+  if (ok) {
+    stage = 'fragment';
+    ok = gl.getShaderParameter(glLoc.fs, gl.COMPILE_STATUS);
+  }
+  if (ok) {
+    stage = 'uniforms';
+    ok = glLoc.res !== null && glLoc.atlas !== null;
+  }
+  if (!ok) {
+    console.error('[wezterm gl] shader falló al dibujar en', stage,
+      gl.getShaderInfoLog(glLoc.vs), gl.getShaderInfoLog(glLoc.fs), gl.getProgramInfoLog(p));
+    perfEl.textContent = 'WebGL roto: ' + stage;
+  }
 }
 function drawGL() {
+  const t0 = performance.now();
   const w = canvas.clientWidth, h = canvas.clientHeight;
   gl.viewport(0, 0, canvas.width, canvas.height);
   const bg = rgba(BG);
   gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
   ensureAtlas();
-  instances = [];
-  const overlays = [];
+  const needed = (rows * cols + 64) * 17;
+  if (!gpuData || gpuData.length < needed || gpuCols !== cols || gpuRowsCount !== rows) {
+    gpuData = new Float32Array(needed);
+    gpuRows = []; gpuBytes = 0; gpuCols = cols; gpuRowsCount = rows;
+  }
+  const gk = globalStateKey();
+  const force = gk !== lastGlobal;
+  lastGlobal = gk;
+  let dirtyStart = Infinity, dirtyEnd = 0;
   const total = scrollback.length + cells.length;
   for (let y = 0; y < rows; y++) {
-    const row = visibleRow(y); if (!row) continue;
+    const row = visibleRow(y);
+    const hash = hashRow(row);
+    if (!force && gpuRows[y] === hash) continue;
+    let p = y * cols * 17;
     for (let x = 0; x < cols; x++) {
-      const cell = row[x]; if (!cell) continue;
+      const cell = (row && row[x]) || { ch: ' ', fg: null, bg: null };
       let fg = rgba(cell.fg || FG), bgc = rgba(cell.bg || BG);
       if (cell.reverse) { const t = fg; fg = bgc; bgc = t; }
       if (inSelection(x, y)) bgc = rgba(SEL_BG);
       let flags = (cell.underline || cell.link) ? 1 : 0;
-      if (viewOffset === 0 && cursorVisible && cursorBlink && blinkOn && y === cursorY && x === cursorX) {
-        if (cursorStyle === 'block') { fg = rgba(CURSOR_FG); bgc = rgba(CURSOR_BG); }
-        else if (cursorStyle === 'underline') quad(overlays, x*charW, y*charH+charH-2, charW, 2, fg, rgba(CURSOR_BG), glyphCache.get(''), 0);
-        else quad(overlays, x*charW, y*charH, 2, charH, fg, rgba(CURSOR_BG), glyphCache.get(''), 0);
+      if (viewOffset === 0 && cursorVisible && cursorBlink && blinkOn && y === cursorY && x === cursorX && cursorStyle === 'block') {
+        fg = rgba(CURSOR_FG); bgc = rgba(CURSOR_BG);
       }
       for (let k = 0; k < searchMatches.length; k++) {
         const m = searchMatches[k];
@@ -349,23 +486,66 @@ function drawGL() {
           bgc = rgba(k === searchIndex ? '#f38ba8' : '#f9e2af'); break;
         }
       }
-      pushQuad(x*charW, y*charH, charW, charH, fg, bgc, glyph(cell.ch || ' ', !!cell.bold, !!cell.italic), flags);
+      p = writeQuad(p, x*charW, y*charH, charW, charH, fg, bgc, glyph(cell.ch || ' ', !!cell.bold, !!cell.italic), flags);
     }
+    gpuRows[y] = hash;
+    dirtyStart = Math.min(dirtyStart, y * cols * 17);
+    dirtyEnd = Math.max(dirtyEnd, p);
   }
-  for (let i = 0; i < overlays.length; i++) instances.push(overlays[i]);
-  if (viewOffset > 0) pushText('scrollback: -' + viewOffset + '  (scroll down / Esc to return)', 8, h - charH - 4, '#f9e2af');
+  // Cursores no-bloque, aviso de scrollback y campana van al final del buffer.
+  let p = rows * cols * 17;
+  if (viewOffset === 0 && cursorVisible && cursorBlink && blinkOn && cursorStyle !== 'block') {
+    const cell = cells[cursorY] && cells[cursorY][cursorX];
+    const fg = rgba((cell && cell.fg) || FG), cb = rgba(CURSOR_BG);
+    if (cursorStyle === 'underline') p = writeQuad(p, cursorX*charW, cursorY*charH+charH-2, charW, 2, fg, cb, glyphCache.get(''), 0);
+    else p = writeQuad(p, cursorX*charW, cursorY*charH, 2, charH, fg, cb, glyphCache.get(''), 0);
+  }
+  if (viewOffset > 0) {
+    const label = 'scrollback: -' + viewOffset + '  (scroll down / Esc to return)';
+    const c = rgba('#f9e2af'), b = rgba(BG);
+    for (let i = 0; i < label.length; i++)
+      p = writeQuad(p, 8 + i*charW, h - charH - 4, charW, charH, c, b, glyph(label.charAt(i), false, false), 0);
+  }
   if (bellUntil > Date.now()) {
     const c = rgba('#f38ba8'), blank = glyphCache.get('');
-    pushQuad(0,0,w,2,c,c,blank,0); pushQuad(0,h-2,w,2,c,c,blank,0);
-    pushQuad(0,0,2,h,c,c,blank,0); pushQuad(w-2,0,2,h,c,c,blank,0);
+    p = writeQuad(p,0,0,w,2,c,c,blank,0); p = writeQuad(p,0,h-2,w,2,c,c,blank,0);
+    p = writeQuad(p,0,0,2,h,c,c,blank,0); p = writeQuad(p,w-2,0,2,h,c,c,blank,0);
   }
+  dirtyStart = Math.min(dirtyStart, rows * cols * 17);
+  dirtyEnd = Math.max(dirtyEnd, p);
   if (atlasDirty) uploadAtlas();
   gl.useProgram(glProg); gl.bindVertexArray(glVao); gl.bindBuffer(gl.ARRAY_BUFFER, glBuf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(instances), gl.DYNAMIC_DRAW);
+  if (gpuBytes !== gpuData.byteLength) {
+    gl.bufferData(gl.ARRAY_BUFFER, gpuData.byteLength, gl.DYNAMIC_DRAW);
+    gpuBytes = gpuData.byteLength;
+    dirtyStart = 0; dirtyEnd = p;
+  }
+  if (dirtyEnd > dirtyStart)
+    gl.bufferSubData(gl.ARRAY_BUFFER, dirtyStart*4, gpuData.subarray(dirtyStart, dirtyEnd));
   gl.uniform2f(glLoc.res, w, h);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, glTex);
-  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances.length / 17);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, p / 17);
+  assertGLFrame();
+  glStatus('draw');
+  if (PERF && t0 - lastPixelCheck > 2000) {
+    lastPixelCheck = t0;
+    const px = new Uint8Array(4);
+    gl.readPixels(canvas.width - 2, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    const expect = rgba(BG);
+    const same = Math.abs(px[0] - expect[0]*255) <= 2 && Math.abs(px[1] - expect[1]*255) <= 2 &&
+      Math.abs(px[2] - expect[2]*255) <= 2 && px[3] === 255;
+    if (!same) console.warn('[wezterm gl] píxel inesperado', Array.from(px), 'esperado', expect);
+    glPixelSample = Array.from(px);
+  }
   gl.bindVertexArray(null);
+  frameCost = performance.now() - t0;
+  perfFrames.push(t0);
+  while (perfFrames.length && t0 - perfFrames[0] > 1000) perfFrames.shift();
+  if (PERF && perfEl && t0 - lastPerfAt > 400) {
+    lastPerfAt = t0;
+    perfEl.textContent = perfFrames.length + ' fps · ' + frameCost.toFixed(2) + ' ms/frame · ' +
+      snapMs.toFixed(0) + ' ms/snap · px=' + (glPixelSample ? glPixelSample.slice(0,3).join(',') : '?');
+  }
 }
 let canvas = document.getElementById('screen');
 let gl = null;
@@ -447,7 +627,7 @@ function sendMouse(code, x, y, motion, e, release) {
   if (e.altKey) mod += 8;
   if (e.ctrlKey) mod += 16;
   const b = code + mod + (motion ? 32 : 0);
-  vscode.postMessage({ t: 'input', data: '\\x1b[<' + b + ';' + x + ';' + y + (release ? 'm' : 'M') });
+  sendInput('\\x1b[<' + b + ';' + x + ';' + y + (release ? 'm' : 'M'));
 }
 
 function color256(n) {
@@ -737,7 +917,7 @@ function handleCSI(seq, cmd) {
   }
 }
 
-function measure() {
+function measure(force) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
@@ -749,6 +929,10 @@ function measure() {
   const nr = Math.max(1, Math.floor(h / charH));
   if (nc !== cols || nr !== rows) {
     resizeGrid(nc, nr);
+    vscode.postMessage({ t: 'resize', cols: nc, rows: nr });
+  } else if (force) {
+    // Los auxiliares ya existen: repetimos el tamaño para que el bridge
+    // pueda aplicar adjust-pane-size con hermanos reales.
     vscode.postMessage({ t: 'resize', cols: nc, rows: nr });
   }
 }
@@ -977,7 +1161,7 @@ input.addEventListener('paste', (e) => {
   if (text) {
     viewOffset = 0;
     const data = bracketedPaste ? '\\x1b[200~' + text + '\\x1b[201~' : text;
-    vscode.postMessage({ t: 'input', data });
+    sendInput(data);
   }
 });
 input.addEventListener('keydown', (e) => {
@@ -1043,7 +1227,7 @@ input.addEventListener('keydown', (e) => {
 
   if (data) {
     viewOffset = 0;
-    vscode.postMessage({ t: 'input', data });
+    sendInput(data);
     e.preventDefault(); input.value = '';
   }
 });
@@ -1060,9 +1244,15 @@ window.addEventListener('message', (e) => {
     const bytes = new TextEncoder().encode(msg.text);
     let bin = '';
     for (const b of bytes) bin += String.fromCharCode(b);
-    vscode.postMessage({ t: 'input', data: '\\x1b]52;c;' + btoa(bin) + '\\x1b\\\\' });
+    sendInput('\\x1b]52;c;' + btoa(bin) + '\\x1b\\\\');
+  }
+  else if (msg.t === 'resizeNow') {
+    measure(true);
   }
   else if (msg.t === 'write') {
+    const now = performance.now();
+    if (lastWriteAt) snapMs = snapMs ? snapMs * 0.8 + (now - lastWriteAt) * 0.2 : now - lastWriteAt;
+    lastWriteAt = now;
     const data = msg.data.replace(/\\r?\\n$/, '');
     initGrid();
     attrs = { ...defaultAttrs };

@@ -95,9 +95,26 @@ ninguna protección de Windows: la compilación se hace en Docker.
 - `spawn` → id de pane
 - `get-text --escapes` → snapshot ANSI completo (sondeo). Se recortan los saltos finales para no desplazar la rejilla y se conservan los espacios iniciales
 - `get-text --start-line/-end-line` → scrollback histórico para el Canvas
-- `send-text` → teclado
+- `send-text` → teclado (solo fallback)
 - `adjust-pane-size` → resize direccional (calcula el delta y corrige el signo según el lado del split)
 - `kill-pane` → limpieza
+
+### Enlace persistente al mux (sin proceso por tecla)
+
+`src/muxlink.ts` mantiene una única conexión a `wezterm cli proxy` y habla el
+protocolo del mux directamente:
+
+- `WriteToPane` (PDU 9) envía el teclado por el socket, sin lanzar
+  `wezterm.exe cli send-text` por cada tecla.
+- Las notificaciones `GetPaneRenderChangesResponse` (PDU 25) disparan una
+  instantánea `get-text --escapes` **solo cuando el pane cambia**, en lugar de
+  sondear en bucle. El sondeo del bridge queda como salvavidas lento (60 s) y
+  el input por CLI como fallback si el proxy no está listo.
+- El proxy usa una config Lua mínima generada en `%TEMP%` que apunta al socket
+  privado `mywezz.sock`; no toca la GUI del usuario.
+
+Esto se aplica tanto al perfil TERMINAL como al Canvas. El bridge `.exe` no se
+ha recompilado: toda la lógica nueva vive en TypeScript.
 
 > Nota: WezTerm `20240203-110809` no expone un subcomando CLI para fijar
 > `cols`/`rows` absolutos. Por eso la extensión crea dos panes auxiliares de
@@ -118,7 +135,7 @@ alguna. Para diagnosticar, define `WEZTERM_PANE_DEBUG=1` antes de abrir el panel
 
 - `weztermPane.weztermExe` — ruta a `wezterm.exe`
 - `weztermPane.bridgeExe` — bridge alternativo (opcional)
-- `weztermPane.pollMs` — intervalo de refresco ANSI (por defecto 30)
+- `weztermPane.pollMs` — intervalo de refresco ANSI para pane enganchados (por defecto 30); los panes nuevos usan el enlace persistente y eventos de render
 
 ## Recompilar
 
@@ -134,9 +151,9 @@ Verificación rápida (compila y valida la sintaxis del HTML del webview):
 npm test
 ```
 
-> No recompiles el bridge en Windows si no es necesario: Smart App Control
-> bloquea los ejecutables recién compilados. La lógica nueva se hace desde
-> Node con `wezterm.exe cli`.
+> No recompiles el bridge en Windows: Smart App Control bloquea los
+> ejecutables recién compilados. La lógica nueva (input persistente y snapshots
+> por evento) se hace desde Node con `wezterm.exe cli proxy`.
 
 Para regenerar el núcleo WASM (requiere Docker):
 
