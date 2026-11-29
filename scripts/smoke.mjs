@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 const root = path.resolve(import.meta.dirname, "..");
 const fail = (msg) => { console.error("SMOKE FAIL:", msg); process.exit(1); };
 
-for (const f of ["out/extension.js", "out/webview.js", "out/config.js", "out/screen.js", "out/resize.js", "bridge/wezterm-bridge.exe", "wasm-pkg/wezterm_wasm_bg.wasm"]) {
+for (const f of ["out/extension.js", "out/webview.js", "out/config.js", "out/screen.js", "out/resize.js", "out/mux.js", "bridge/wezterm-bridge.exe", "wasm-pkg/wezterm_wasm_bg.wasm"]) {
   if (!fs.existsSync(path.join(root, f))) fail(`falta ${f}`);
 }
 
@@ -67,15 +67,29 @@ if (frame2.includes("Hola") || !frame2.includes("!")) fail("diff no es increment
 if (!frame2.includes("\x1b[2;6H")) fail("diff no posiciona la celda cambiada");
 
 const resize = await import(pathToFileURL(path.join(root, "out", "resize.js")).href);
-for (const name of ["resizeMuxWindow", "firstPaneSize", "cliRaw", "setResizeLogger"]) {
+for (const name of ["cliRaw", "firstPaneSize", "listPaneRows", "paneSize", "ensurePaneHelpers", "releasePaneHelpers"]) {
   if (typeof resize[name] !== "function") fail(`resize.js sin ${name}`);
 }
-// El mux debe quedar visible (o get-text devuelve pantallas vacías) pero fuera
-// de pantalla y sin activar (o taparía el panel de VS Code).
+const mux = await import(pathToFileURL(path.join(root, "out", "mux.js")).href);
+for (const name of ["ensureMuxServer", "muxSocket"]) {
+  if (typeof mux[name] !== "function") fail(`mux.js sin ${name}`);
+}
+// El mux es propio y headless: nada que ver con la GUI del usuario. Se fija una
+// rejilla grande y se usan dos panes auxiliares de 1 celda para ajustar tamaños.
+const muxSrc = fs.readFileSync(path.join(root, "src", "mux.ts"), "utf8");
+for (const needle of ["wezterm-mux-server.exe", "--daemonize", "config.unix_domains", "config.initial_cols", "config.initial_rows"]) {
+  if (!muxSrc.includes(needle)) fail(`mux.ts sin "${needle}"`);
+}
 const resizeSrc = fs.readFileSync(path.join(root, "src", "resize.ts"), "utf8");
-for (const needle of ["ShowWindow($h, 4)", "$x = -30000; $y = -30000"]) {
+for (const needle of ['"split-pane"', '"--cells", "1"', '"--right"', '"--bottom"']) {
   if (!resizeSrc.includes(needle)) fail(`resize.ts sin "${needle}"`);
 }
+const extSrc = fs.readFileSync(path.join(root, "src", "extension.ts"), "utf8");
+if (!extSrc.includes('t: "resize"')) fail("extension.ts no envía resize al bridge");
+if (extSrc.includes("resizeMuxWindow")) fail("extension.ts aún depende del resize de ventana");
+if (!extSrc.includes('env.WEZTERM_PANE = "0"')) fail("extension.ts no fija el pane de origen del mux headless");
+const webviewSrc = fs.readFileSync(path.join(root, "src", "webview.ts"), "utf8");
+if (!webviewSrc.includes('env.WEZTERM_PANE = "0"')) fail("webview.ts no fija el pane de origen del mux headless");
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 if (!pkg.contributes.terminal?.profiles?.some((p) => p.id === "weztermPane.profile")) fail("sin perfil de terminal");

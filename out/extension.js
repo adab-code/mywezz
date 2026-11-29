@@ -150,9 +150,12 @@ class WezTermPty {
         const env = { ...process.env };
         env.WEZTERM_PANE_EXE = this.wezterm;
         env.WEZTERM_PANE_POLL_MS = String(vscode.workspace.getConfiguration("weztermPane").get("pollMs") ?? 30);
-        // Usamos el socket comprobado por resolveWezTermSocket; borrarlo obligaba
-        // al bridge a usar `sock`, que tras un reinicio puede estar huérfano.
+        // Usamos el socket del mux propio, nunca el `gui-sock-*` de la GUI.
         env.WEZTERM_UNIX_SOCKET = this.socket;
+        // En un mux headless no hay pane "enfocado". La CLI necesita una referencia
+        // para crear la pestaña cuando el bridge no pasa un programa explícito; el
+        // pane 0 del servidor es estable y siempre existe.
+        env.WEZTERM_PANE = "0";
         this.child = (0, child_process_1.spawn)(this.bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
         this.child.stdout?.on("data", (chunk) => this.onBridgeData(chunk));
         this.child.stderr?.on("data", (chunk) => {
@@ -196,6 +199,7 @@ class WezTermPty {
         }
         if (this.pane !== undefined) {
             this.send({ t: "kill", pane: this.pane });
+            void (0, resize_1.releasePaneHelpers)(this.wezterm, this.socket, this.pane).catch((err) => outputChannel.appendLine(`[helpers] ${String(err)}`));
         }
         try {
             this.child?.kill();
@@ -209,8 +213,10 @@ class WezTermPty {
         this.screen.resize(dimensions.columns, dimensions.rows);
         this.queueResize();
     }
-    /** La ventana del mux es compartida por todas las pestañas; se redimensiona
-     *  con debounce para no saturar `wezterm cli` mientras se arrastra el panel. */
+    /** El pane vive en el mux headless propio, con dos panes auxiliares de 1
+     *  celda. El bridge aplica `adjust-pane-size` con esos hermanos, así que el
+     *  tamaño es exacto y no depende de ninguna ventana ni de la fuente de la
+     *  GUI. Debounce para no saturar la CLI mientras se arrastra el panel. */
     queueResize() {
         if (this.pane === undefined || !this.dimensions || this.disposed)
             return;
@@ -220,8 +226,15 @@ class WezTermPty {
         const rows = this.dimensions.rows;
         this.resizeTimer = setTimeout(() => {
             this.resizeTimer = undefined;
+            const pane = this.pane;
+            if (pane === undefined)
+                return;
             this.sizeChain = this.sizeChain
-                .then(() => (0, resize_1.resizeMuxWindow)(this.wezterm, this.socket, cols, rows))
+                // El pane recién creado no tiene hermanos: sin ellos `adjust-pane-size`
+                // no puede fijar cols/rows. Se crean una vez y se reutilizan. Si el
+                // bridge está ajustando el pane, se reintenta antes de dar por fallido.
+                .then(() => (0, resize_1.ensurePaneHelpers)(this.wezterm, this.socket, pane))
+                .then(() => this.send({ t: "resize", pane, cols, rows }))
                 .catch((err) => outputChannel.appendLine(`[resize] ${String(err)}`));
         }, 120);
     }
@@ -389,7 +402,6 @@ async function openPane(ext, command, attachPane) {
 function activate(ext) {
     outputChannel = vscode.window.createOutputChannel("WezTerm Pane");
     ext.subscriptions.push(outputChannel);
-    (0, resize_1.setResizeLogger)((message) => outputChannel.appendLine(message));
     const tree = new PaneTreeProvider();
     const view = vscode.window.createTreeView("weztermPane.panes", { treeDataProvider: tree, showCollapseAll: false });
     ext.subscriptions.push(view, tree);

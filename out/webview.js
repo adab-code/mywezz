@@ -53,6 +53,8 @@ function openCanvas(context, bridge, wezterm, pollMs, theme, attachPane, socket)
         env.WEZTERM_UNIX_SOCKET = socket;
     else
         delete env.WEZTERM_UNIX_SOCKET;
+    // El mux headless no tiene pane enfocado: la CLI usa el pane 0 como origen.
+    env.WEZTERM_PANE = "0";
     let child;
     let pane;
     let pendingScrollback;

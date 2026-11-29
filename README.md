@@ -30,17 +30,19 @@ ligaduras/colores extendidos de WezTerm (`38:2::r:g:b`).
 Los keybindings/leader de la GUI de WezTerm **no** se disparan desde la CLI; se envían
 secuencias de teclado directas al pane.
 
-**Redimensionado del panel:** al estirar o acortar el panel TERMINAL,
-`setDimensions` ajusta la ventana del mux a las nuevas columnas/filas
-(`src/resize.ts`). WezTerm redimensiona sus panes con la ventana, así que no hay
-panes auxiliares: se mide la ventana, se calculan los píxeles objetivo y se
-corrige en bucle hasta que `cli list` devuelve exactamente `cols x rows`. La
-ventana del mux queda **visible pero fuera de pantalla y sin activar**: si se
-oculta, WezTerm deja de renderizar y `get-text --escapes` devuelve una pantalla
-en blanco. El ajuste tiene debounce para no saturar la CLI al arrastrar el panel.
-Si el panel pide más filas de las que caben en la ventana, WezTerm se queda en el
-máximo disponible (con la fuente actual, 38) para no romper el TUI; el ajuste
-sí es exacto mientras la altura pedida esté dentro de ese límite.
+**Redimensionado del panel:** el pane vive en un mux **propio y headless** de la
+extensión (`wezterm-mux-server.exe`, sin GUI). Al estirar o acortar el panel
+TERMINAL, `setDimensions` envía `resize` al bridge, que usa dos panes auxiliares
+de 1 celda y `adjust-pane-size` para fijar exactamente `cols x rows`
+(`src/resize.ts`). La rejilla del mux es de **600x240 celdas**, así que no hay
+límite de 38 filas: se ha verificado `100x30`, `173x36`, `88x40`, `200x100`,
+`598x238`, `40x200` y, dentro de VS Code con OpenCode abierto, `80x30 → 127x43 →
+71x43 → 127x19 → 71x43`. El ajuste tiene debounce para no saturar la CLI al
+arrastrar el panel.
+
+Cerrar la ventana gráfica de WezTerm del usuario ya no afecta al panel: la GUI
+usa `gui-sock-<pid>`, mientras que la extensión usa su propio `mywezz.sock`. No
+se mueve ni se oculta ninguna ventana.
 
 ## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
 
@@ -98,18 +100,19 @@ ninguna protección de Windows: la compilación se hace en Docker.
 - `kill-pane` → limpieza
 
 > Nota: WezTerm `20240203-110809` no expone un subcomando CLI para fijar
-> `cols`/`rows` absolutos. El resize funciona en panes con hermanos (probado de
-> 40x24 a 60x24); un pane único no puede cambiar de tamaño desde la CLI.
+> `cols`/`rows` absolutos. Por eso la extensión crea dos panes auxiliares de
+> 1 celda junto al pane real y el bridge usa `adjust-pane-size` contra ellos;
+> así el resize es exacto también en OpenCode/nvim.
 
-### Socket del mux (tras reiniciar)
+### Socket del mux propio
 
-La extensión no se fía de que exista `~/.local/share/wezterm/sock`: comprueba
-con `cli list` qué socket responde, en este orden: el que funcionó antes, el que
-VS Code heredó del GUI, el socket por defecto y cualquier `gui-sock-<pid>`.
-Si ninguno responde, la CLI levanta el mux por defecto. Funciona tanto si VS Code
-se abrió desde WezTerm como desde el escritorio. Para diagnosticar la elección,
-define `WEZTERM_PANE_DEBUG=1` antes de abrir el panel (los mensajes van al log
-del host de extensiones).
+La extensión levanta `wezterm-mux-server.exe --daemonize` con un archivo Lua
+generado en `~/.local/share/wezterm/mywezz-server.lua`. Ese config carga el
+`wezterm.lua` del usuario (para conservar shell, entorno y `term`) y añade un
+`unix_domains` con `socket_path = ~/.local/share/wezterm/mywezz.sock` y una
+rejilla de 600x240. Si el socket ya responde, se reutiliza; si no, se arranca el
+servidor. Todo queda fuera de la GUI: ni se roba el foco ni se oculta ventana
+alguna. Para diagnosticar, define `WEZTERM_PANE_DEBUG=1` antes de abrir el panel.
 
 ## Ajustes
 
