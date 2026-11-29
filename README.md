@@ -39,7 +39,8 @@ ventana del mux queda **visible pero fuera de pantalla y sin activar**: si se
 oculta, WezTerm deja de renderizar y `get-text --escapes` devuelve una pantalla
 en blanco. El ajuste tiene debounce para no saturar la CLI al arrastrar el panel.
 Si el panel pide más filas de las que caben en la ventana, WezTerm se queda en el
-máximo disponible (con la fuente actual, 38) en lugar de dejar huecos o romper el TUI.
+máximo disponible (con la fuente actual, 38) para no romper el TUI; el ajuste
+sí es exacto mientras la altura pedida esté dentro de ese límite.
 
 ## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
 
