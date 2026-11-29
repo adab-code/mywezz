@@ -46,6 +46,7 @@ const socket_1 = require("./socket");
 const screen_1 = require("./screen");
 const resize_1 = require("./resize");
 const muxlink_1 = require("./muxlink");
+const mouse_1 = require("./mouse");
 class PaneItem extends vscode.TreeItem {
     info;
     constructor(info) {
@@ -111,6 +112,7 @@ class PaneTreeProvider {
 }
 let lastPane;
 let outputChannel;
+let sharedMouse;
 /** Cierra panes del mux de uno en uno; secuencial para no saturar la CLI. */
 async function killPanes(wezterm, socket, panes) {
     for (const pane of panes) {
@@ -185,6 +187,28 @@ class WezTermPty {
         if (!this.link) {
             this.link = (0, muxlink_1.acquireMuxLink)(this.wezterm, this.socket, () => this.snapshot());
         }
+        // VS Code no entrega eventos de ratón al Pseudoterminal. Inyectamos los
+        // reportes SGR que OpenCode espera (?1003h) desde un hook compartido.
+        const mouseTarget = {
+            getPane: () => this.pane,
+            getGrid: () => ({
+                cols: this.dimensions?.columns ?? 80,
+                rows: this.dimensions?.rows ?? 24,
+            }),
+            send: (data) => {
+                const pane = this.pane;
+                if (pane === undefined)
+                    return;
+                if (!this.link?.write(pane, data))
+                    this.sendTextFallback(pane, data);
+            },
+            log: (message) => outputChannel.appendLine(`[mouse] ${message}`),
+        };
+        if (!sharedMouse)
+            sharedMouse = new mouse_1.MouseBridge(mouseTarget);
+        else
+            sharedMouse.setTarget(mouseTarget);
+        sharedMouse.start();
         this.child = (0, child_process_1.spawn)(this.bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
         this.child.stdout?.on("data", (chunk) => this.onBridgeData(chunk));
         this.child.stderr?.on("data", (chunk) => {
@@ -222,6 +246,12 @@ class WezTermPty {
             clearInterval(this.fallbackTimer);
             this.fallbackTimer = undefined;
         }
+        sharedMouse?.setTarget({
+            getPane: () => undefined,
+            getGrid: () => ({ cols: 80, rows: 24 }),
+            send: () => undefined,
+            log: () => undefined,
+        });
         this.link?.dispose();
         this.link = undefined;
         if (this.resizeTimer) {
@@ -252,6 +282,7 @@ class WezTermPty {
     setDimensions(dimensions) {
         this.dimensions = dimensions;
         this.screen.resize(dimensions.columns, dimensions.rows);
+        sharedMouse?.refreshRect();
         this.queueResize();
     }
     /** El pane vive en el mux headless propio, con dos panes auxiliares de 1
@@ -280,12 +311,6 @@ class WezTermPty {
         }, 120);
     }
     handleInput(data) {
-        // Diagnóstico: ¿envía VS Code eventos de ratón al PTY cuando el puntero
-        // pasa por encima? Si no aparecen, el resaltado de OpenCode no puede
-        // funcionar en el panel TERMINAL por mucha PDU que le mandemos.
-        if (data.includes("\x1b[<") || data.includes("\x1b[M")) {
-            outputChannel?.appendLine(`[mouse] ${JSON.stringify(data)}`);
-        }
         // VS Code puede entregar teclas antes de que el bridge anuncie `ready`.
         // Guardarlas evita perder lo primero que se escribe al abrir el perfil.
         if (this.pane === undefined) {
@@ -300,12 +325,24 @@ class WezTermPty {
         // invertir el orden respecto al texto que viene después.
         if (/[\u0000-\u001f\u007f]/.test(data)) {
             this.flushInput();
-            this.sendTextFallback(this.pane, data);
+            // Los reportes de ratón llegan a decenas por segundo: deben ir por el
+            // proxy compartido, no lanzando un `wezterm cli` por evento.
+            this.sendRawInput(data);
             return;
         }
         this.pendingInput += data;
         if (!this.inputTimer)
             this.inputTimer = setTimeout(() => this.flushInput(), 8);
+    }
+    /** Envía bytes de control (ratón, respuestas a consultas) al pane. */
+    sendRawInput(data) {
+        if (this.pane === undefined) {
+            this.earlyInput += data;
+            return;
+        }
+        if (!(this.link?.ready && this.link.write(this.pane, data))) {
+            this.sendTextFallback(this.pane, data);
+        }
     }
     sendTextFallback(pane, data) {
         // Señal visible en el canal de salida: si esto aparece al teclear, el
@@ -560,6 +597,15 @@ async function openPane(ext, command, attachPane) {
 function activate(ext) {
     outputChannel = vscode.window.createOutputChannel("WezTerm Pane");
     ext.subscriptions.push(outputChannel);
+    // xterm.js sólo publica `xterm-screen` en el árbol de UI Automation cuando
+    // Chromium trabaja en modo accesibilidad. Ese elemento es la fuente exacta
+    // del rectángulo del viewport (en píxeles físicos) que usa el puente de
+    // ratón; sin él habría que adivinar el área del panel por colores.
+    const editorCfg = vscode.workspace.getConfiguration("editor");
+    if (editorCfg.get("accessibilitySupport") !== "on") {
+        editorCfg.update("accessibilitySupport", "on", vscode.ConfigurationTarget.Global)
+            .then(undefined, () => undefined);
+    }
     const tree = new PaneTreeProvider();
     const view = vscode.window.createTreeView("weztermPane.panes", { treeDataProvider: tree, showCollapseAll: false });
     ext.subscriptions.push(view, tree);
@@ -674,4 +720,7 @@ function activate(ext) {
         }
     }));
 }
-function deactivate() { }
+function deactivate() {
+    sharedMouse?.dispose();
+    sharedMouse = undefined;
+}

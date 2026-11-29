@@ -33,12 +33,7 @@ instalado con el instalador oficial (`wezterm.exe` y `wezterm-mux-server.exe`).
 El pane vive en el mux real de WezTerm: usa tu `wezterm.lua` para shell, entorno y persistencia.
 VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS Code).
 
-### Selección y copia en este perfil
-
-La selección y la copia **no las implementa esta extensión**: las gestiona el
-terminal integrado de VS Code (xterm.js). Un `Pseudoterminal` solo entrega bytes;
-no puede cambiar los atajos ni el comportamiento del ratón del terminal de VS Code.
-Por tanto, aquí se aplican las reglas de VS Code, no las de WezTerm original:
+### Selección, copia, pegado y ratón en este perfil
 
 - **Copiar selección:** `Ctrl+Shift+C` o `Ctrl+Insert`. `Ctrl+C` copia si hay
   selección (atajo por defecto de VS Code en Windows); sin selección envía `0x03`
@@ -47,17 +42,20 @@ Por tanto, aquí se aplican las reglas de VS Code, no las de WezTerm original:
   en `contributes.keybindings` y a `terminal.integrated.commandsToSkipShell` para
   que no lleguen al shell. Verificado con eventos reales: texto literal entra en
   OpenCode con bracketed paste.
-- **Seleccionar con el ratón:** arrastrar normalmente. Si la TUI activó reporte
-  de ratón, VS Code reenvía el arrastre al programa y hay que mantener **Shift**
-  mientras se arrastra para seleccionar.
-- **Resaltado al pasar el cursor por encima (hover):** no funciona en el panel
-  TERMINAL. Se comprobó con instrumentación en `handleInput`: VS Code **no envía**
-  los movimientos de ratón (`ESC[<…M` / `ESC[M`) al `Pseudoterminal`, solo
-  clics/arrastres. OpenCode solo puede resaltar su caja de texto en una GUI real
-  de WezTerm o en el Canvas (donde el renderer propio sí gestiona el ratón).
-- No existe forma, desde una extensión estándar, de hacer que el panel TERMINAL
-  use el selector/copiado nativo de WezTerm sin sustituir el renderer de VS Code
-  (requeriría un fork de VS Code o una ventana nativa, descartadas).
+- **Seleccionar con el ratón:** arrastrar normalmente sobre el panel TERMINAL.
+- **Resaltado al pasar el cursor (hover) y clics dentro de OpenCode:** lo
+  proporciona el puente de ratón de esta extensión. Se comprobó con
+  instrumentación que VS Code **no entrega ningún evento de ratón** al
+  `Pseudoterminal` (ni movimientos ni clics), aunque OpenCode active `?1003h`.
+  Por eso `src/mouse.ts` instala un hook de Windows mientras VS Code está al
+  frente y escribe reportes SGR 1006 (`ESC[<35;col;filaM`, clics y rueda)
+  directamente en el pane del mux. `scripts/term-rect.ps1` obtiene el rectángulo
+  exacto del viewport leyendo el elemento `xterm-screen` del árbol de UI
+  Automation de Windows (en píxeles físicos, igual que el hook); la extensión
+  activa automáticamente `editor.accessibilitySupport: "on"` para que xterm.js
+  publique ese elemento. Si UIA no estuviera disponible, hay un respaldo por
+  color. El resultado es el mismo resaltado que en la GUI real de WezTerm, sin
+  ventana externa ni fork de VS Code.
 
 **TUI de pantalla completa (OpenCode, nvim, htop):** el bridge entrega
 instantáneas completas del pane; el adaptador convierte cada instantánea en una

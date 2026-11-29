@@ -97,10 +97,16 @@ function applySgr(a: Attrs, params: number[]): void {
   }
 }
 
+/** Modos de ratón que el TUI activa en el pane. Se preservan en la salida para
+ *  no alterar el estado del emulador; los reportes SGR los genera el hook de
+ *  Windows (src/mouse.ts), porque el terminal integrado no reenvía el ratón. */
+const MOUSE_MODES = new Set([1000, 1001, 1002, 1003, 1004, 1006, 1015]);
+
 export class ScreenDiff {
   private cols = 0;
   private rows = 0;
   private previous: Cell[][] = [];
+  private modeOut = "";
 
   resize(cols: number, rows: number): void {
     if (cols === this.cols && rows === this.rows) return;
@@ -146,6 +152,13 @@ export class ScreenDiff {
           let j = i + 2;
           while (j < snapshot.length && !/[A-Za-z@~]/.test(snapshot.charAt(j))) j++;
           const final = snapshot.charAt(j);
+          if (final === "h" || final === "l") {
+            const raw = snapshot.slice(i, j + 1);
+            const m = raw.match(/^\x1b\[\?(\d+)([hl])$/);
+            if (m && MOUSE_MODES.has(Number(m[1]))) {
+              this.modeOut += raw;
+            }
+          }
           // WezTerm usa notación con ':' para colores extendidos
           // (p. ej. `\x1b[38:2::255:255:255m`), mezclada con ';' en el resto.
           const params = snapshot.slice(i + 2, j)
@@ -217,6 +230,8 @@ export class ScreenDiff {
     }
 
     const out: string[] = [];
+    const modeOut = this.modeOut;
+    this.modeOut = "";
     let wrote = false;
     for (let r = 0; r < this.rows; r++) {
       let c = 0;
@@ -239,8 +254,10 @@ export class ScreenDiff {
       }
     }
     this.previous = grid;
-    if (!wrote) return "";
+    // Los modos se reenvían aunque no haya cambios de celda: son los que
+    // habilitan el ratón en xterm.js.
+    if (!wrote) return modeOut;
     // Guardar/restaurar el cursor evita que nuestro repintado mueva el del TUI.
-    return "\x1b[s\x1b[?25l" + out.join("") + "\x1b[0m\x1b[u\x1b[?25h";
+    return modeOut + "\x1b[s\x1b[?25l" + out.join("") + "\x1b[0m\x1b[u\x1b[?25h";
   }
 }
