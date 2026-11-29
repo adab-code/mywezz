@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 const root = path.resolve(import.meta.dirname, "..");
 const fail = (msg) => { console.error("SMOKE FAIL:", msg); process.exit(1); };
 
-for (const f of ["out/extension.js", "out/webview.js", "out/config.js", "bridge/wezterm-bridge.exe", "wasm-pkg/wezterm_wasm_bg.wasm"]) {
+for (const f of ["out/extension.js", "out/webview.js", "out/config.js", "out/screen.js", "out/resize.js", "bridge/wezterm-bridge.exe", "wasm-pkg/wezterm_wasm_bg.wasm"]) {
   if (!fs.existsSync(path.join(root, f))) fail(`falta ${f}`);
 }
 
@@ -65,6 +65,12 @@ const frame2 = screen.render("\x1b[1;1H\x1b[31mHola\x1b[0m\r\n\x1b[2;1HMundo!");
 if (!frame1.includes("\x1b[1;1H") || frame1.includes("\x1b[2J") || frame1.includes("\r\n")) fail("diff frame1 inválido");
 if (frame2.includes("Hola") || !frame2.includes("!")) fail("diff no es incremental: " + JSON.stringify(frame2));
 if (!frame2.includes("\x1b[2;6H")) fail("diff no posiciona la celda cambiada");
+
+const resize = await import(pathToFileURL(path.join(root, "out", "resize.js")).href);
+for (const name of ["resizeMuxPane", "killSizeHelpers", "muxPaneSize", "setResizeLogger"]) {
+  if (typeof resize[name] !== "function") fail(`resize.js sin ${name}`);
+}
+if (!(resize.helperPaneIds instanceof Set)) fail("resize.js sin conjunto de helpers");
 
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 if (!pkg.contributes.terminal?.profiles?.some((p) => p.id === "weztermPane.profile")) fail("sin perfil de terminal");

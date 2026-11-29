@@ -6,6 +6,13 @@ import { openCanvas } from "./webview";
 import { readWezTermConfig } from "./config";
 import { resolveWezTermSocket } from "./socket";
 import { ScreenDiff } from "./screen";
+import {
+  SizeHelpers,
+  helperPaneIds,
+  killSizeHelpers,
+  resizeMuxPane,
+  setResizeLogger,
+} from "./resize";
 
 export interface PaneInfo {
   pane: number;
@@ -96,6 +103,7 @@ type BridgeEvent =
 
 let lastPane: number | undefined;
 let outputChannel: vscode.OutputChannel;
+const activePtys = new Set<WezTermPty>();
 
 class WezTermPty implements vscode.Pseudoterminal {
   private writeEmitter = new vscode.EventEmitter<string>();
@@ -109,6 +117,8 @@ class WezTermPty implements vscode.Pseudoterminal {
   private pendingWrite: string | undefined;
   private scrollbackTimeout: NodeJS.Timeout | undefined;
   private screen = new ScreenDiff();
+  private sizeHelpers: SizeHelpers = {};
+  private sizeChain: Promise<void> = Promise.resolve();
 
   onDidWrite = this.writeEmitter.event;
   onDidClose = this.closeEmitter.event;
@@ -119,7 +129,9 @@ class WezTermPty implements vscode.Pseudoterminal {
     private socket: string,
     private command: { cwd?: string; shell?: string; args?: string[] } | undefined,
     private attachPane?: number
-  ) {}
+  ) {
+    activePtys.add(this);
+  }
 
   open(initialDimensions: vscode.TerminalDimensions | undefined): void {
     this.dimensions = initialDimensions;
@@ -165,8 +177,14 @@ class WezTermPty implements vscode.Pseudoterminal {
     }
   }
 
+  disposeHelpers(): void {
+    void killSizeHelpers(this.wezterm, this.socket, this.sizeHelpers);
+  }
+
   close(): void {
     this.disposed = true;
+    activePtys.delete(this);
+    this.disposeHelpers();
     if (this.scrollbackTimeout) {
       clearTimeout(this.scrollbackTimeout);
       this.scrollbackTimeout = undefined;
@@ -184,9 +202,19 @@ class WezTermPty implements vscode.Pseudoterminal {
   setDimensions(dimensions: vscode.TerminalDimensions): void {
     this.dimensions = dimensions;
     this.screen.resize(dimensions.columns, dimensions.rows);
-    if (this.pane !== undefined) {
-      this.send({ t: "resize", pane: this.pane, cols: dimensions.columns, rows: dimensions.rows });
-    }
+    this.queueResize();
+  }
+
+  /** El mux headless no redimensiona panes únicos; se encola el ajuste con
+   *  panes auxiliares para que el TUI vea exactamente el tamaño del panel. */
+  private queueResize(): void {
+    if (this.pane === undefined || !this.dimensions || this.disposed) return;
+    const pane = this.pane;
+    const cols = this.dimensions.columns;
+    const rows = this.dimensions.rows;
+    this.sizeChain = this.sizeChain
+      .then(() => resizeMuxPane(this.wezterm, this.socket, pane, cols, rows, this.sizeHelpers))
+      .catch((err) => outputChannel.appendLine(`[resize] ${String(err)}`));
   }
 
   handleInput(data: string): void {
@@ -239,6 +267,7 @@ class WezTermPty implements vscode.Pseudoterminal {
         case "ready":
           this.pane = evt.pane;
           lastPane = evt.pane;
+          this.queueResize();
           if (this.attachPane !== undefined && !this.scrollbackDone) {
             // Al enganchar, pintamos primero la historia y luego la pantalla.
             this.send({ t: "scrollback", pane: evt.pane, from: -20000, to: -1 });
@@ -262,6 +291,7 @@ class WezTermPty implements vscode.Pseudoterminal {
           }
           break;
         case "closed":
+          this.disposeHelpers();
           this.closeEmitter.fire(evt.code);
           break;
         case "error":
@@ -328,7 +358,7 @@ export function listPanes(wezterm: string, socket: string): Promise<PaneInfo[]> 
           title: parts.slice(5, -1).join(" "),
           cwd: parts[parts.length - 1],
         }];
-      }).filter((p) => Number.isFinite(p.pane));
+      }).filter((p) => Number.isFinite(p.pane) && !helperPaneIds.has(p.pane));
       finish(panes);
     });
   });
@@ -391,6 +421,7 @@ async function openPane(
 export function activate(ext: vscode.ExtensionContext): void {
   outputChannel = vscode.window.createOutputChannel("WezTerm Pane");
   ext.subscriptions.push(outputChannel);
+  setResizeLogger((message) => outputChannel.appendLine(message));
 
   const tree = new PaneTreeProvider();
   const view = vscode.window.createTreeView("weztermPane.panes", { treeDataProvider: tree, showCollapseAll: false });
@@ -522,4 +553,7 @@ export function activate(ext: vscode.ExtensionContext): void {
   );
 }
 
-export function deactivate(): void {}
+export function deactivate(): void {
+  for (const pty of activePtys) pty.disposeHelpers();
+  activePtys.clear();
+}

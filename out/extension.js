@@ -44,6 +44,7 @@ const webview_1 = require("./webview");
 const config_1 = require("./config");
 const socket_1 = require("./socket");
 const screen_1 = require("./screen");
+const resize_1 = require("./resize");
 class PaneItem extends vscode.TreeItem {
     info;
     constructor(info) {
@@ -115,6 +116,7 @@ class PaneTreeProvider {
 }
 let lastPane;
 let outputChannel;
+const activePtys = new Set();
 class WezTermPty {
     bridge;
     wezterm;
@@ -132,6 +134,8 @@ class WezTermPty {
     pendingWrite;
     scrollbackTimeout;
     screen = new screen_1.ScreenDiff();
+    sizeHelpers = {};
+    sizeChain = Promise.resolve();
     onDidWrite = this.writeEmitter.event;
     onDidClose = this.closeEmitter.event;
     constructor(bridge, wezterm, socket, command, attachPane) {
@@ -140,6 +144,7 @@ class WezTermPty {
         this.socket = socket;
         this.command = command;
         this.attachPane = attachPane;
+        activePtys.add(this);
     }
     open(initialDimensions) {
         this.dimensions = initialDimensions;
@@ -181,8 +186,13 @@ class WezTermPty {
             });
         }
     }
+    disposeHelpers() {
+        void (0, resize_1.killSizeHelpers)(this.wezterm, this.socket, this.sizeHelpers);
+    }
     close() {
         this.disposed = true;
+        activePtys.delete(this);
+        this.disposeHelpers();
         if (this.scrollbackTimeout) {
             clearTimeout(this.scrollbackTimeout);
             this.scrollbackTimeout = undefined;
@@ -200,9 +210,19 @@ class WezTermPty {
     setDimensions(dimensions) {
         this.dimensions = dimensions;
         this.screen.resize(dimensions.columns, dimensions.rows);
-        if (this.pane !== undefined) {
-            this.send({ t: "resize", pane: this.pane, cols: dimensions.columns, rows: dimensions.rows });
-        }
+        this.queueResize();
+    }
+    /** El mux headless no redimensiona panes únicos; se encola el ajuste con
+     *  panes auxiliares para que el TUI vea exactamente el tamaño del panel. */
+    queueResize() {
+        if (this.pane === undefined || !this.dimensions || this.disposed)
+            return;
+        const pane = this.pane;
+        const cols = this.dimensions.columns;
+        const rows = this.dimensions.rows;
+        this.sizeChain = this.sizeChain
+            .then(() => (0, resize_1.resizeMuxPane)(this.wezterm, this.socket, pane, cols, rows, this.sizeHelpers))
+            .catch((err) => outputChannel.appendLine(`[resize] ${String(err)}`));
     }
     handleInput(data) {
         if (this.pane !== undefined) {
@@ -252,6 +272,7 @@ class WezTermPty {
                 case "ready":
                     this.pane = evt.pane;
                     lastPane = evt.pane;
+                    this.queueResize();
                     if (this.attachPane !== undefined && !this.scrollbackDone) {
                         // Al enganchar, pintamos primero la historia y luego la pantalla.
                         this.send({ t: "scrollback", pane: evt.pane, from: -20000, to: -1 });
@@ -275,6 +296,7 @@ class WezTermPty {
                     }
                     break;
                 case "closed":
+                    this.disposeHelpers();
                     this.closeEmitter.fire(evt.code);
                     break;
                 case "error":
@@ -333,7 +355,7 @@ function listPanes(wezterm, socket) {
                         title: parts.slice(5, -1).join(" "),
                         cwd: parts[parts.length - 1],
                     }];
-            }).filter((p) => Number.isFinite(p.pane));
+            }).filter((p) => Number.isFinite(p.pane) && !resize_1.helperPaneIds.has(p.pane));
             finish(panes);
         });
     });
@@ -367,6 +389,7 @@ async function openPane(ext, command, attachPane) {
 function activate(ext) {
     outputChannel = vscode.window.createOutputChannel("WezTerm Pane");
     ext.subscriptions.push(outputChannel);
+    (0, resize_1.setResizeLogger)((message) => outputChannel.appendLine(message));
     const tree = new PaneTreeProvider();
     const view = vscode.window.createTreeView("weztermPane.panes", { treeDataProvider: tree, showCollapseAll: false });
     ext.subscriptions.push(view, tree);
@@ -455,4 +478,8 @@ function activate(ext) {
         }
     }));
 }
-function deactivate() { }
+function deactivate() {
+    for (const pty of activePtys)
+        pty.disposeHelpers();
+    activePtys.clear();
+}

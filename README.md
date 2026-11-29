@@ -30,6 +30,13 @@ ligaduras/colores extendidos de WezTerm (`38:2::r:g:b`).
 Los keybindings/leader de la GUI de WezTerm **no** se disparan desde la CLI; se envían
 secuencias de teclado directas al pane.
 
+**Redimensionado del panel:** al estirar o acortar el panel TERMINAL,
+`setDimensions` ajusta el pane del mux a las nuevas columnas/filas (`src/resize.ts`).
+Este WezTerm no puede fijar cols/rows de un pane sin hermanos, así que se crean dos
+panes auxiliares de 1 celda dentro de la misma pestaña y se mide/ajusta
+`adjust-pane-size` hasta que el pane principal coincide con el panel. Los panes
+auxiliares se ocultan de la vista/picker y se matan al cerrar el terminal.
+
 ## 2. WezTerm Canvas (`WebviewPanel`) — nivel 2
 
 - `Ctrl+Alt+C` — abre «WezTerm (Canvas)» como pestaña del editor (nuevo pane)
