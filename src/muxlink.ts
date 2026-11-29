@@ -56,12 +56,14 @@ export class MuxLink {
   private alive = false;
   private lastChange = 0;
   private changeTimer?: NodeJS.Timeout;
+  private subscribers = new Set<() => void>();
 
   constructor(
     private readonly wezterm: string,
     private readonly socket: string,
-    private readonly onRenderChange: () => void
+    onRenderChange?: () => void
   ) {
+    if (onRenderChange) this.subscribers.add(onRenderChange);
     this.configPath = path.join(
       os.tmpdir(),
       `mywezz-proxy-${process.pid}-${Date.now()}.lua`
@@ -152,6 +154,11 @@ export class MuxLink {
     if (this.buffer.length > 1024 * 1024) this.buffer = Buffer.alloc(0);
   }
 
+  subscribe(onRenderChange: () => void): () => void {
+    this.subscribers.add(onRenderChange);
+    return () => this.subscribers.delete(onRenderChange);
+  }
+
   private signalChange(): void {
     const now = Date.now();
     if (this.changeTimer) return;
@@ -159,7 +166,56 @@ export class MuxLink {
     this.changeTimer = setTimeout(() => {
       this.changeTimer = undefined;
       this.lastChange = Date.now();
-      this.onRenderChange();
+      // Un mismo proxy alimenta varias terminales/Canvas: cada suscriptor
+      // consulta su propio pane, no el del que recibió el evento.
+      for (const callback of [...this.subscribers]) callback();
     }, wait);
   }
+}
+
+/** Un solo proceso `wezterm cli proxy` por socket, compartido por todas las
+ *  terminales y Canvas. Antes cada pane abría el suyo: con varios panes
+ *  abiertos se multiplicaban los procesos y las reconexiones. */
+interface SharedEntry {
+  link: MuxLink;
+  refs: number;
+}
+
+const sharedBySocket = new Map<string, SharedEntry>();
+
+export interface MuxLinkHandle {
+  readonly ready: boolean;
+  write(pane: number, data: string): boolean;
+  dispose(): void;
+}
+
+export function acquireMuxLink(
+  wezterm: string,
+  socket: string,
+  onRenderChange: () => void
+): MuxLinkHandle {
+  const key = socket.toLowerCase();
+  let entry = sharedBySocket.get(key);
+  if (!entry) {
+    entry = { link: new MuxLink(wezterm, socket), refs: 0 };
+    sharedBySocket.set(key, entry);
+  }
+  const shared = entry;
+  shared.refs++;
+  const unsubscribe = shared.link.subscribe(onRenderChange);
+  let disposed = false;
+  return {
+    get ready(): boolean { return shared.link.ready; },
+    write: (pane: number, data: string): boolean => shared.link.write(pane, data),
+    dispose: (): void => {
+      if (disposed) return;
+      disposed = true;
+      unsubscribe();
+      shared.refs--;
+      if (shared.refs === 0 && sharedBySocket.get(key) === shared) {
+        sharedBySocket.delete(key);
+        shared.link.dispose();
+      }
+    },
+  };
 }

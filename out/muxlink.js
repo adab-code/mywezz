@@ -34,6 +34,7 @@ var __importStar = (this && this.__importStar) || (function () {
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MuxLink = void 0;
+exports.acquireMuxLink = acquireMuxLink;
 const child_process_1 = require("child_process");
 const fs = __importStar(require("fs"));
 const os = __importStar(require("os"));
@@ -80,7 +81,6 @@ function lebDecode(buf, offset) {
 class MuxLink {
     wezterm;
     socket;
-    onRenderChange;
     proxy;
     buffer = Buffer.alloc(0);
     serial = 0;
@@ -88,10 +88,12 @@ class MuxLink {
     alive = false;
     lastChange = 0;
     changeTimer;
+    subscribers = new Set();
     constructor(wezterm, socket, onRenderChange) {
         this.wezterm = wezterm;
         this.socket = socket;
-        this.onRenderChange = onRenderChange;
+        if (onRenderChange)
+            this.subscribers.add(onRenderChange);
         this.configPath = path.join(os.tmpdir(), `mywezz-proxy-${process.pid}-${Date.now()}.lua`);
         // El proxy resuelve el destino desde config.unix_domains, no desde
         // WEZTERM_UNIX_SOCKET. Generamos una config mínima que apunta al socket
@@ -176,6 +178,10 @@ class MuxLink {
         if (this.buffer.length > 1024 * 1024)
             this.buffer = Buffer.alloc(0);
     }
+    subscribe(onRenderChange) {
+        this.subscribers.add(onRenderChange);
+        return () => this.subscribers.delete(onRenderChange);
+    }
     signalChange() {
         const now = Date.now();
         if (this.changeTimer)
@@ -184,8 +190,39 @@ class MuxLink {
         this.changeTimer = setTimeout(() => {
             this.changeTimer = undefined;
             this.lastChange = Date.now();
-            this.onRenderChange();
+            // Un mismo proxy alimenta varias terminales/Canvas: cada suscriptor
+            // consulta su propio pane, no el del que recibió el evento.
+            for (const callback of [...this.subscribers])
+                callback();
         }, wait);
     }
 }
 exports.MuxLink = MuxLink;
+const sharedBySocket = new Map();
+function acquireMuxLink(wezterm, socket, onRenderChange) {
+    const key = socket.toLowerCase();
+    let entry = sharedBySocket.get(key);
+    if (!entry) {
+        entry = { link: new MuxLink(wezterm, socket), refs: 0 };
+        sharedBySocket.set(key, entry);
+    }
+    const shared = entry;
+    shared.refs++;
+    const unsubscribe = shared.link.subscribe(onRenderChange);
+    let disposed = false;
+    return {
+        get ready() { return shared.link.ready; },
+        write: (pane, data) => shared.link.write(pane, data),
+        dispose: () => {
+            if (disposed)
+                return;
+            disposed = true;
+            unsubscribe();
+            shared.refs--;
+            if (shared.refs === 0 && sharedBySocket.get(key) === shared) {
+                sharedBySocket.delete(key);
+                shared.link.dispose();
+            }
+        },
+    };
+}

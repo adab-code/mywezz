@@ -7,7 +7,7 @@ import { readWezTermConfig } from "./config";
 import { resolveWezTermSocket } from "./socket";
 import { ScreenDiff } from "./screen";
 import { ensurePaneHelpers, releasePaneHelpers } from "./resize";
-import { MuxLink } from "./muxlink";
+import { acquireMuxLink, type MuxLinkHandle } from "./muxlink";
 
 export interface PaneInfo {
   pane: number;
@@ -74,13 +74,7 @@ class PaneTreeProvider implements vscode.TreeDataProvider<PaneItem> {
       const cfg = vscode.workspace.getConfiguration("weztermPane");
       const wezterm = cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
       const socket = this.socket ?? (await resolveWezTermSocket(wezterm));
-      await new Promise<void>((resolve, reject) => {
-        const env = { ...process.env, WEZTERM_UNIX_SOCKET: socket };
-        const child = spawn(wezterm, ["cli", "--prefer-mux", "--no-auto-start", "kill-pane", String(item.info.pane)], { env, stdio: "ignore" });
-        const timer = setTimeout(() => child.kill(), 5000);
-        child.on("error", (e) => { clearTimeout(timer); reject(e); });
-        child.on("exit", (c) => { clearTimeout(timer); c === 0 ? resolve() : reject(new Error(`kill-pane: ${c}`)); });
-      });
+      await killPanes(wezterm, socket, [item.info.pane]);
       this.panes = this.panes.filter((p) => p.pane !== item.info.pane);
       this.refresh();
     } catch (err) {
@@ -98,6 +92,26 @@ type BridgeEvent =
 
 let lastPane: number | undefined;
 let outputChannel: vscode.OutputChannel;
+
+/** Cierra panes del mux de uno en uno; secuencial para no saturar la CLI. */
+async function killPanes(wezterm: string, socket: string, panes: number[]): Promise<void> {
+  for (const pane of panes) {
+    await new Promise<void>((resolve, reject) => {
+      const env = { ...process.env, WEZTERM_UNIX_SOCKET: socket, WEZTERM_PANE: "0" };
+      const child = spawn(
+        wezterm,
+        ["cli", "--prefer-mux", "--no-auto-start", "kill-pane", String(pane)],
+        { env, stdio: "ignore", windowsHide: true }
+      );
+      const timer = setTimeout(() => child.kill(), 5000);
+      child.on("error", (e) => { clearTimeout(timer); reject(e); });
+      child.on("exit", (c) => {
+        clearTimeout(timer);
+        c === 0 ? resolve() : reject(new Error(`kill-pane ${pane}: ${c}`));
+      });
+    });
+  }
+}
 
 class WezTermPty implements vscode.Pseudoterminal {
   private writeEmitter = new vscode.EventEmitter<string>();
@@ -118,7 +132,7 @@ class WezTermPty implements vscode.Pseudoterminal {
   private screen = new ScreenDiff();
   private resizeTimer: NodeJS.Timeout | undefined;
   private sizeChain: Promise<void> = Promise.resolve();
-  private link?: MuxLink;
+  private link?: MuxLinkHandle;
   private lastSnapshot = "";
   private lastSnapshotAt = 0;
   private snapshotPending = false;
@@ -155,7 +169,7 @@ class WezTermPty implements vscode.Pseudoterminal {
     // vayan por el socket, sin fase de fallback con bracketed paste. También
     // al enganchar: el fallback lanza un proceso por tecla y retrasa Ctrl+C.
     if (!this.link) {
-      this.link = new MuxLink(this.wezterm, this.socket, () => this.snapshot());
+      this.link = acquireMuxLink(this.wezterm, this.socket, () => this.snapshot());
     }
 
     this.child = spawn(this.bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -276,6 +290,11 @@ class WezTermPty implements vscode.Pseudoterminal {
   }
 
   private sendTextFallback(pane: number, data: string): void {
+    // Señal visible en el canal de salida: si esto aparece al teclear, el
+    // proxy compartido está caído y estamos pagando un proceso por tecla.
+    outputChannel?.appendLine(
+      `[input] fallback CLI pane ${pane}: ${JSON.stringify(data).slice(0, 60)}`
+    );
     const env = { ...process.env, WEZTERM_UNIX_SOCKET: this.socket, WEZTERM_PANE: "0" };
     const child = spawn(
       this.wezterm,
@@ -406,7 +425,7 @@ class WezTermPty implements vscode.Pseudoterminal {
           // El enlace ya puede existir desde open(); el watchdog se monta
           // aquí, cuando por fin conocemos el pane, y una sola vez.
           if (!this.link) {
-            this.link = new MuxLink(this.wezterm, this.socket, () => this.snapshot());
+            this.link = acquireMuxLink(this.wezterm, this.socket, () => this.snapshot());
           }
           this.startLinkRefresh();
           if (this.earlyInput) {
@@ -593,6 +612,35 @@ export function activate(ext: vscode.ExtensionContext): void {
 
   ext.subscriptions.push(
     vscode.commands.registerCommand("weztermPane.refresh", () => tree.load())
+  );
+  ext.subscriptions.push(
+    vscode.commands.registerCommand("weztermPane.cleanup", async () => {
+      try {
+        const cfg = vscode.workspace.getConfiguration("weztermPane");
+        const wezterm = cfg.get<string>("weztermExe") ?? "C:\\Program Files\\WezTerm\\wezterm.exe";
+        const socket = await resolveWezTermSocket(wezterm);
+        // El pane 0 sostiene el mux headless: nunca se ofrece para cerrar.
+        const panes = (await listPanes(wezterm, socket)).filter((p) => p.pane !== 0);
+        if (!panes.length) {
+          vscode.window.showInformationMessage("No hay panes que limpiar.");
+          return;
+        }
+        const chosen = await vscode.window.showQuickPick(
+          panes.map((p) => ({
+            label: `#${p.pane} ${p.title || "(sin título)"}`,
+            description: `${p.size} · ${p.cwd}`,
+            pane: p.pane,
+          })),
+          { canPickMany: true, placeHolder: "Selecciona los panes a cerrar" }
+        );
+        if (!chosen?.length) return;
+        await killPanes(wezterm, socket, chosen.map((c) => c.pane));
+        await tree.load();
+        vscode.window.showInformationMessage(`Cerrados ${chosen.length} pane(s).`);
+      } catch (err) {
+        vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
+      }
+    })
   );
   ext.subscriptions.push(
     vscode.commands.registerCommand("weztermPane.openTerminal", async (item: PaneItem) => {

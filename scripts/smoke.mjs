@@ -71,9 +71,11 @@ for (const name of ["cliRaw", "firstPaneSize", "listPaneRows", "paneSize", "ensu
   if (typeof resize[name] !== "function") fail(`resize.js sin ${name}`);
 }
 const muxlink = await import(pathToFileURL(path.join(root, "out", "muxlink.js")).href);
-if (typeof muxlink.MuxLink !== "function") fail("muxlink.js sin MuxLink");
+for (const name of ["MuxLink", "acquireMuxLink"]) {
+  if (typeof muxlink[name] !== "function") fail(`muxlink.js sin ${name}`);
+}
 const linkSrc = fs.readFileSync(path.join(root, "src", "muxlink.ts"), "utf8");
-for (const needle of ['"proxy"', "WRITE_TO_PANE", "RENDER_CHANGES", "WEZTERM_CONFIG_FILE", "unix_domains", 'this.proxy.on("spawn"']) {
+for (const needle of ['"proxy"', "WRITE_TO_PANE", "RENDER_CHANGES", "WEZTERM_CONFIG_FILE", "unix_domains", 'this.proxy.on("spawn"', "sharedBySocket", "subscribe("]) {
   if (!linkSrc.includes(needle)) fail(`muxlink.ts sin "${needle}"`);
 }
 // `ready` no debe depender de recibir frames: un pane en reposo debe seguir
@@ -102,8 +104,11 @@ if (!extSrc.includes('env.WEZTERM_PANE = "0"')) fail("extension.ts no fija el pa
 if (!extSrc.includes("flushInput()") || !extSrc.includes("pendingInput")) {
   fail("extension.ts no agrupa el input (send-text por tecla)");
 }
-if (!extSrc.includes("new MuxLink") || !extSrc.includes("private snapshot()")) {
-  fail("extension.ts no usa el enlace persistente al mux");
+if (!extSrc.includes("acquireMuxLink") || !extSrc.includes("private snapshot()")) {
+  fail("extension.ts no usa el enlace persistente compartido al mux");
+}
+if (!extSrc.includes("[input] fallback CLI")) {
+  fail("extension.ts no registra cuándo cae al fallback CLI");
 }
 // OpenCode/nvim activan bracketed paste: sin --no-paste el texto tecleado
 // llega como pegado y no se dibuja. Las teclas previas a `ready` se guardan.
@@ -112,8 +117,13 @@ for (const needle of ['"--no-paste"', "earlyInput", "startLinkRefresh", "\\u0000
 }
 const webviewSrc = fs.readFileSync(path.join(root, "src", "webview.ts"), "utf8");
 if (!webviewSrc.includes('env.WEZTERM_PANE = "0"')) fail("webview.ts no fija el pane de origen del mux headless");
-for (const needle of ['"--no-paste"', "earlyInput"]) {
+for (const needle of ['"--no-paste"', "earlyInput", "acquireMuxLink", "fallback CLI", "cellFromPoint", "selectionEnds", "const clamp ="]) {
   if (!webviewSrc.includes(needle)) fail(`webview.ts sin "${needle}"`);
+}
+if (webviewSrc.includes("new MuxLink(")) fail("webview.ts abre un proxy por Canvas en vez de compartirlo");
+// El resaltado no puede desbordar hacia filas fuera de la selección.
+for (const needle of ["if (y < a.y || y > b.y) return false;", "const clamp = (v, max)"]) {
+  if (!webviewSrc.includes(needle)) fail(`webview.ts sin protección de selección: ${needle}`);
 }
 for (const needle of ["bufferSubData", "hashRow", "sendInput", "globalStateKey"]) {
   if (!webviewSrc.includes(needle)) fail(`webview.ts sin ${needle}`);

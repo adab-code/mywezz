@@ -9,7 +9,7 @@ Dos formas de usar sesiones reales de WezTerm dentro de VS Code, sin ventana ext
   icono de terminal y usa el mismo pane real del mux que `Ctrl+Alt+W`.
 - **Icono «WezTerm» en la barra de actividad** (como Source Control), con la
   vista «Panes del mux»: lista de panes vivos con `cwd`, botones para abrir en
-  TERMINAL, abrir en Canvas, crear uno nuevo y matar el pane. Se actualiza al
+  TERMINAL, abrir en Canvas, crear uno nuevo y matar el pane. El botón «Limpiar panes huérfanos» de la cabecera abre un selector y cierra solo los panes que elijas, nunca el pane 0 que sostiene el mux. Se actualiza al
   abrir la vista y con el botón Refresh.
 
 ## 1. Panel TERMINAL (`Pseudoterminal`)
@@ -57,7 +57,7 @@ Renderer propio en `<canvas>` que pinta las celdas del pane real del mux con:
 - Negrita, cursiva, subrayado, video inverso
 - Cursor configurable por DECSCUSR (`\x1b[q`): bloque, subrayado o barra, con parpadeo
 - **Scrollback real del mux** con rueda del ratón (hasta 20 000 líneas, como tu config): se pide con `get-text --start-line/-end-line` al abrir el Canvas, porque el core WASM solo mantiene la pantalla viva
-- **Selección** con arrastre, doble clic para seleccionar línea y `Ctrl+C` para copiar
+- **Selección** con arrastre, doble clic para seleccionar línea y `Ctrl+C` para copiar; el resaltado se limita a las celdas seleccionadas (ni un arrastre hasta el borde llega a pintar toda la rejilla)
 - **Bracketed paste** (`ESC[200~…ESC[201~`) cuando el programa lo activa con `?2004h`
 - **OSC 52** bidireccional: `ESC]52;c;<base64>ESC\\` copia al portapapeles y `ESC]52;c;?ESC\\` lo lee
 - **Ratón SGR 1006**: clics, rueda y movimiento (`?1006h`, `?1002h`, `?1003h`) para vim/tmux/less
@@ -120,6 +120,13 @@ protocolo del mux directamente:
 - Todos los controles C0 (`0x00-0x1f`, `0x7f`) se envían de inmediato; el texto
   normal se agrupa 8 ms. Así Ctrl+C no se adelanta ni se retrasa respecto al
   texto que lo precede.
+- `acquireMuxLink()` comparte **un solo proxy por socket** entre todas las
+  terminales y Canvas, con suscriptores propios y cierre al último suscriptor.
+- Si aun así se usa el fallback, queda registrado como `[input] fallback CLI`
+  en el canal «WezTerm Pane» y como `[wezterm canvas] fallback CLI` en
+  `exthost.log`: señal temprana de que el proxy está caído.
+- El proxy usa una config Lua mínima generada en `%TEMP%` que apunta al socket
+  privado `mywezz.sock`; no toca la GUI del usuario.
 
 ### Auditoría de teclado
 
@@ -128,8 +135,10 @@ casos (Ctrl+C, Ctrl+D, Ctrl+X, Ctrl+Z, Esc, Enter, Tab, Backspace, flechas,
 Shift+Tab, Ctrl+flecha y texto) por las dos vías: PDU del mux y CLI
 `--no-paste`. Documenta además que `send-text` **con** paste convierte Enter en
 `0D 0A`, otra razón para no usarlo con TUI.
-- El proxy usa una config Lua mínima generada en `%TEMP%` que apunta al socket
-  privado `mywezz.sock`; no toca la GUI del usuario.
+
+`npm test` incluye además `scripts/shared-link-test.mjs`: verifica que dos
+suscriptores comparten un único proxy, que ambos reciben los eventos de render
+y que el proceso se cierra solo al irse el último.
 
 Esto se aplica tanto al perfil TERMINAL como al Canvas. El bridge `.exe` no se
 ha recompilado: toda la lógica nueva vive en TypeScript.

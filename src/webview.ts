@@ -3,7 +3,7 @@ import { ChildProcess, spawn } from "child_process";
 import * as path from "path";
 import type { WezTermTheme } from "./config";
 import { ensurePaneHelpers, releasePaneHelpers } from "./resize";
-import { MuxLink } from "./muxlink";
+import { acquireMuxLink, type MuxLinkHandle } from "./muxlink";
 
 interface BridgeEvent {
   t: string;
@@ -49,7 +49,7 @@ export function openCanvas(
   let ownsHelpers = false;
   let pendingScrollback: { from: number; to: number } | undefined;
   let readBuffer = "";
-  let link: MuxLink | undefined;
+  let link: MuxLinkHandle | undefined;
   let lastSnapshot = "";
   let lastSnapshotAt = 0;
   let snapshotPending = false;
@@ -61,6 +61,8 @@ export function openCanvas(
   // Fallback mientras el proxy arranca: `--no-paste` evita que OpenCode/nvim
   // reciban las teclas como un pegado y no las dibujen.
   const sendTextFallback = (target: number, data: string) => {
+    // Aparece en exthost.log: si se repite, el proxy compartido no está vivo.
+    console.log(`[wezterm canvas] fallback CLI pane ${target}: ${JSON.stringify(data).slice(0, 60)}`);
     const child = spawn(
       wezterm,
       ["cli", "--prefer-mux", "--no-auto-start", "send-text",
@@ -95,6 +97,10 @@ export function openCanvas(
     });
   };
 
+  // Compartimos el proxy con las terminales: se abre antes del bridge y antes
+  // de conocer el pane, así las primeras teclas ya pueden ir por el socket.
+  if (socket) link = acquireMuxLink(wezterm, socket, snapshot);
+
   child = spawn(bridge, [], { env, stdio: ["pipe", "pipe", "pipe"] });
   child.stdout?.on("data", (buf: Buffer) => {
     readBuffer += buf.toString("utf8");
@@ -116,8 +122,7 @@ export function openCanvas(
           earlyInput = "";
           if (!(link?.ready && link.write(pane, data))) sendTextFallback(pane, data);
         }
-        if (socket && !link) {
-          link = new MuxLink(wezterm, socket, snapshot);
+        if (socket && !fallbackTimer) {
           snapshot();
           fallbackTimer = setInterval(() => {
             if (pane === undefined) return;
@@ -972,7 +977,20 @@ function measure(force) {
 let selStart = null, selEnd = null, dragging = false;
 function cellFromPoint(e) {
   const r = canvas.getBoundingClientRect();
-  return { x: Math.floor((e.clientX - r.left) / charW), y: Math.floor((e.clientY - r.top) / charH) };
+  const clamp = (v, max) => Math.max(0, Math.min(Math.max(0, max - 1), Math.floor(v)));
+  // Sin clamp, un arrastre hasta el margen inferior daba y === rows y la
+  // selección lineal abarcaba toda la rejilla.
+  return {
+    x: clamp((e.clientX - r.left) / charW, cols),
+    y: clamp((e.clientY - r.top) / charH, rows),
+  };
+}
+function selectionEnds() {
+  if (!selStart || !selEnd) return null;
+  const a = selStart.y < selEnd.y || (selStart.y === selEnd.y && selStart.x <= selEnd.x)
+    ? selStart : selEnd;
+  const b = a === selStart ? selEnd : selStart;
+  return { a, b };
 }
 function visibleRow(y) {
   if (viewOffset === 0) return cells[y];
@@ -982,21 +1000,26 @@ function visibleRow(y) {
   return cells[idx - scrollback.length];
 }
 function inSelection(x, y) {
-  if (!selStart || !selEnd) return false;
-  const a = selStart.y * cols + selStart.x, b = selEnd.y * cols + selEnd.x;
-  const v = y * cols + x;
-  return v >= Math.min(a, b) && v <= Math.max(a, b);
+  const ends = selectionEnds();
+  if (!ends) return false;
+  const { a, b } = ends;
+  if (y < a.y || y > b.y) return false;
+  if (y === a.y && y === b.y) return x >= a.x && x <= b.x;
+  if (y === a.y) return x >= a.x;
+  if (y === b.y) return x <= b.x;
+  return true;
 }
 function selectedText() {
-  if (!selStart || !selEnd) return '';
-  const a = selStart.y * cols + selStart.x, b = selEnd.y * cols + selEnd.x;
-  const lo = Math.min(a, b), hi = Math.max(a, b);
+  const ends = selectionEnds();
+  if (!ends) return '';
+  const { a, b } = ends;
   let out = '';
-  for (let k = lo; k <= hi; k++) {
-    const y = Math.floor(k / cols), x = k % cols;
+  for (let y = a.y; y <= b.y; y++) {
     const row = visibleRow(y);
-    out += (row && row[x] && row[x].ch) || ' ';
-    if (x === cols - 1) out += '\\n';
+    const from = y === a.y ? a.x : 0;
+    const to = y === b.y ? b.x : cols - 1;
+    for (let x = from; x <= to; x++) out += (row && row[x] && row[x].ch) || ' ';
+    if (y < b.y) out += '\\n';
   }
   return out;
 }
