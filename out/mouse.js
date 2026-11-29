@@ -48,6 +48,7 @@ class MouseBridge {
     rect;
     buffer = "";
     lastMoveAt = 0;
+    press;
     disposed = false;
     refreshTimer;
     target;
@@ -58,6 +59,7 @@ class MouseBridge {
      *  terminal abierta (la que tiene el foco). */
     setTarget(opts) {
         this.target = opts;
+        this.press = undefined;
         this.refreshRect();
     }
     start() {
@@ -113,6 +115,7 @@ class MouseBridge {
     }
     dispose() {
         this.disposed = true;
+        this.press = undefined;
         if (this.refreshTimer)
             clearInterval(this.refreshTimer);
         this.refreshTimer = undefined;
@@ -136,6 +139,18 @@ class MouseBridge {
         }
     }
     handle(kind, x, y, extra) {
+        // La suelta se procesa siempre, aunque el cursor haya salido del viewport.
+        if (kind === "UP" && this.press) {
+            const p = this.press;
+            this.press = undefined;
+            // Un arrastre es selección de VS Code: no se lo reportamos al TUI, o
+            // OpenCode redibuja y "come" la selección del cuadro de texto.
+            if (p.moved)
+                return;
+            this.report(0, p.col, p.row);
+            this.report(3, p.col, p.row);
+            return;
+        }
         const pane = this.target.getPane();
         const rect = this.rect;
         if (pane === undefined || !rect)
@@ -149,6 +164,18 @@ class MouseBridge {
         const row = Math.floor((y - rect.y) / cellH) + 1;
         if (col < 1 || col > cols || row < 1 || row > rows)
             return;
+        if (kind === "MOVE" && this.press) {
+            // Umbral de media celda aproximada: si el ratón se mueve, es arrastre.
+            if (Math.abs(x - this.press.x) > 4 || Math.abs(y - this.press.y) > 4) {
+                this.press.moved = true;
+            }
+            return;
+        }
+        if (kind === "DOWN") {
+            // No reportamos todavía: primero sabemos si es clic o arrastre.
+            this.press = { x, y, col, row, moved: false };
+            return;
+        }
         let code;
         switch (kind) {
             case "MOVE":
@@ -158,18 +185,15 @@ class MouseBridge {
                     return;
                 this.lastMoveAt = Date.now();
                 break;
-            case "DOWN":
-                code = 0;
-                break;
-            case "UP":
-                code = 3;
-                break;
             case "WHEEL":
                 code = extra < 0 ? 64 : 65;
                 break;
             default:
                 return;
         }
+        this.report(code, col, row);
+    }
+    report(code, col, row) {
         this.target.send(`\x1b[<${code};${col};${row}M`);
     }
 }

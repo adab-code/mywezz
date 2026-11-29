@@ -43,6 +43,11 @@ VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS 
   que no lleguen al shell. Verificado con eventos reales: texto literal entra en
   OpenCode con bracketed paste.
 - **Seleccionar con el ratón:** arrastrar normalmente sobre el panel TERMINAL.
+  El arrastre se reserva para la selección de VS Code (equivalente a
+  `Shift+flechas`): mientras el botón está pulsado no se envían reportes al TUI,
+  para que OpenCode no redibuje y "coma" la selección del cuadro de texto.
+  Un clic sin arrastre sí se entrega a OpenCode, que conserva su doble clic
+  (palabra) y triple clic (todo el cuadro).
 - **Resaltado al pasar el cursor (hover) y clics dentro de OpenCode:** lo
   proporciona el puente de ratón de esta extensión. Se comprobó con
   instrumentación que VS Code **no entrega ningún evento de ratón** al
