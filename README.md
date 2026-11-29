@@ -33,6 +33,22 @@ instalado con el instalador oficial (`wezterm.exe` y `wezterm-mux-server.exe`).
 El pane vive en el mux real de WezTerm: usa tu `wezterm.lua` para shell, entorno y persistencia.
 VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS Code).
 
+### Selección y copia en este perfil
+
+La selección y la copia **no las implementa esta extensión**: las gestiona el
+terminal integrado de VS Code (xterm.js). Un `Pseudoterminal` solo entrega bytes;
+no puede cambiar los atajos ni el comportamiento del ratón del terminal de VS Code.
+Por tanto, aquí se aplican las reglas de VS Code, no las de WezTerm original:
+
+- **Copiar selección:** `Ctrl+Shift+C` (en Windows/Linux). `Ctrl+C` sin selección
+  envía `0x03` al programa; **no copia**. En macOS, `Cmd+C` copia.
+- **Seleccionar con el ratón:** arrastrar normalmente. Si la TUI activó reporte
+  de ratón, VS Code reenvía el arrastre al programa y hay que mantener **Shift**
+  mientras se arrastra para seleccionar.
+- No existe forma, desde una extensión estándar, de hacer que el panel TERMINAL
+  use el selector/copiado nativo de WezTerm sin sustituir el renderer de VS Code
+  (requeriría un fork de VS Code o una ventana nativa, descartadas).
+
 **TUI de pantalla completa (OpenCode, nvim, htop):** el bridge entrega
 instantáneas completas del pane; el adaptador convierte cada instantánea en una
 rejilla y escribe **solo las celdas cambiadas** con posicionamiento absoluto
