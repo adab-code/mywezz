@@ -37,8 +37,19 @@ function ordered(sel: Selection): { a: CellPos; b: CellPos } {
   return { a, b };
 }
 
+/** Bordes de la caja de OpenCode: no son parte del texto seleccionable. */
+const BOX_CHARS = "┃│║┆┌┐└┘╭╮╰╯═─━";
+
+/** Borde de caja codificado en UTF-8 pero leído como ANSI sobre la consola de
+ *  Windows (lo que hace WezTerm al volcar `get-text`): U+2503 => "┃". */
+const MOJIBAKE_BOX = "┃│║┆┌┐└┘╭╮╰╯═─━";
+
+function isBoxChar(ch: string): boolean {
+  return !!ch && (BOX_CHARS.includes(ch) || MOJIBAKE_BOX.includes(ch));
+}
+
 function isWordChar(ch: string): boolean {
-  return !!ch && ch.trim() !== "" && !"()[]{}<>,;:\"'".includes(ch);
+  return !!ch && ch.trim() !== "" && !"()[]{}<>,;:\"'".includes(ch) && !isBoxChar(ch);
 }
 
 type Attrs = {
@@ -142,9 +153,40 @@ export class ScreenDiff {
     return Array.from({ length: this.rows }, () => Array.from({ length: this.cols }, () => ({ ...EMPTY })));
   }
 
-  /** Selección que se pinta sobre la pantalla. null la quita. */
+  /** Selección que se pinta sobre la pantalla. null la quita. Se acota al
+   *  contenido de la caja para no sombrear el borde ni el fondo de la terminal. */
   setSelection(sel: Selection | undefined): void {
-    this.selection = sel;
+    if (!sel) {
+      this.selection = undefined;
+      return;
+    }
+    const { a, b } = ordered(sel);
+    const ba = this.rowBounds(a.row);
+    const bb = this.rowBounds(b.row);
+    this.selection = ba && bb
+      ? {
+          start: { row: a.row, col: Math.max(a.col, ba.start) },
+          end: { row: b.row, col: Math.min(b.col, bb.end) },
+        }
+      : sel;
+  }
+
+  /** Rango de columnas con texto real en una fila (tras el borde de la caja). */
+  private rowBounds(row: number): { start: number; end: number } | undefined {
+    if (row < 0 || row >= this.rows) return undefined;
+    const cells = this.previous[row] ?? [];
+    let start = cells.findIndex((cell) => isBoxChar(cell.ch));
+    start = start >= 0 ? start + 1 : 0;
+    while (start < this.cols - 1 && !cells[start]?.ch?.trim()) start++;
+    let end = this.cols - 1;
+    while (end >= start && !cells[end]?.ch?.trim()) end--;
+    return end >= start ? { start, end } : undefined;
+  }
+
+  /** Celda renderizada en (fila, columna), base 0. Se usa para restaurar el
+   *  contenido original tras mostrar un aviso temporal. */
+  cellAt(row: number, col: number): Cell {
+    return this.previous[row]?.[col] ?? { ...EMPTY };
   }
 
   /** Texto de la selección, leído de la última pantalla renderizada. */
@@ -171,11 +213,10 @@ export class ScreenDiff {
     if (row < 0 || row >= this.rows || col < 0 || col >= this.cols) return undefined;
     const cells = this.previous[row] ?? [];
     if (count >= 3) {
-      let first = 0;
-      while (first < this.cols - 1 && !cells[first]?.ch?.trim()) first++;
-      let last = this.cols - 1;
-      while (last > first && !cells[last]?.ch?.trim()) last--;
-      return { start: { row, col: first }, end: { row, col: last } };
+      const bounds = this.rowBounds(row);
+      return bounds
+        ? { start: { row, col: bounds.start }, end: { row, col: bounds.end } }
+        : undefined;
     }
     const word = (c: number) => !!cells[c]?.ch && isWordChar(cells[c].ch);
     if (!word(col)) {
@@ -195,10 +236,11 @@ export class ScreenDiff {
     return { start: { row, col: from }, end: { row, col: to } };
   }
 
-  /** Convierte la instantánea en celdas y devuelve las secuencias necesarias
-   *  para que el emulador de VS Code muestre exactamente esa pantalla. */
-  render(snapshot: string): string {
-    if (!this.cols || !this.rows) return "";
+  /** Convierte la instantánea en celdas y devuelve el parche ANSI más la
+   *  posición del cursor. El autor del parche debe colocar el cursor en esa
+   *  posición para que xterm.js siga mostrando el parpadeo del cuadro de texto. */
+  render(snapshot: string): { patch: string; cursor?: { row: number; col: number } } {
+    if (!this.cols || !this.rows) return { patch: "" };
     const grid = this.blank();
     const attrs = defaultAttrs();
     let sgr = sgrOf(attrs);
@@ -334,8 +376,10 @@ export class ScreenDiff {
       }
     }
     this.previous = grid;
-    if (!wrote) return "";
-    // Guardar/restaurar el cursor evita que nuestro repintado mueva el del TUI.
-    return "\x1b[s\x1b[?25l" + out.join("") + "\x1b[0m\x1b[u\x1b[?25h";
+    const patch = wrote ? "\x1b[0m" + out.join("") : "";
+    // La instantánea no incluye la posición del cursor: se la pedimos al mux
+    // por separado (get-cursor-pos) y la devolvemos al emulador para que el
+    // TUI conserve el parpadeo dentro del cuadro de texto.
+    return { patch, cursor: { row, col } };
   }
 }

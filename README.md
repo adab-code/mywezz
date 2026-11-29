@@ -51,7 +51,12 @@ VS Code usa xterm.js para pintar el stream ANSI (con el tema del terminal de VS 
   depende de la selección nativa del terminal. Un clic simple sí se entrega a
   OpenCode para sus botones; los clics 2.º y 3.º se reservan para seleccionar.
   Durante el arrastre no se envían reportes al TUI, para que OpenCode no
-  redibuje y borre el sombreado. `Shift+flechas` sigue funcionando también.
+  redibuje y borre el sombreado. El resaltado se recorta al contenido de la
+  caja: ni el borde `┃` ni las líneas de fondo quedan sombreadas, y un arrastre
+  horizontal no se extiende a la fila de abajo. `Shift+flechas` sigue
+  funcionando también. Al copiar aparece un aviso `Copiado` en verde durante
+  1,2 s, y el diff ya no oculta el cursor: el parpadeo dentro del cuadro de
+  texto se conserva.
 - **Resaltado al pasar el cursor (hover) y clics dentro de OpenCode:** lo
   proporciona el puente de ratón de esta extensión. Se comprobó con
   instrumentación que VS Code **no entrega ningún evento de ratón** al

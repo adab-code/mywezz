@@ -151,7 +151,7 @@ class MouseBridge {
                 // el cuadro y borraría el sombreado.
                 this.target.onSelection({
                     start: { row: p.row, col: p.col },
-                    end: this.cellAt(x, y),
+                    end: this.dragEnd(p, x, y),
                 });
                 this.click = undefined;
                 return;
@@ -185,13 +185,18 @@ class MouseBridge {
             return;
         const cell = this.cellAt(x, y);
         if (kind === "MOVE" && this.press) {
-            if (Math.abs(x - this.press.x) > 4 || Math.abs(y - this.press.y) > 4) {
+            const dx = Math.abs(x - this.press.x);
+            const dy = Math.abs(y - this.press.y);
+            if (dx > 4 || dy > 4) {
                 this.press.moved = true;
+                // Un arrastre casi horizontal no debe sombrear la fila de abajo.
+                if (!this.press.axis)
+                    this.press.axis = dx >= dy ? "h" : "v";
             }
             if (this.press.moved) {
                 this.target.onSelection({
                     start: { row: this.press.row, col: this.press.col },
-                    end: cell,
+                    end: this.dragEnd(this.press, x, y),
                 });
             }
             return;
@@ -216,6 +221,17 @@ class MouseBridge {
                 return;
         }
         this.report(code, cell.col + 1, cell.row + 1);
+    }
+    /** Fin del arrastre: bloquea el eje perpendicular para no sombrear filas
+     *  vecinas cuando el ratón se desvía unos píxeles durante un arrastre
+     *  horizontal (ni columnas vecinas en uno vertical). */
+    dragEnd(press, x, y) {
+        const cell = this.cellAt(x, y);
+        if (press.axis === "h")
+            return { row: press.row, col: cell.col };
+        if (press.axis === "v")
+            return { row: cell.row, col: press.col };
+        return cell;
     }
     /** Celda (base 0) bajo un píxel físico, acotada a la rejilla del pane. */
     cellAt(x, y) {

@@ -134,6 +134,8 @@ class WezTermPty implements vscode.Pseudoterminal {
   private perfLastAt = 0;
   private screen = new ScreenDiff();
   private selection?: Selection;
+  private cursor?: { row: number; col: number };
+  private noticeTimer: NodeJS.Timeout | undefined;
   private resizeTimer: NodeJS.Timeout | undefined;
   private sizeChain: Promise<void> = Promise.resolve();
   private link?: MuxLinkHandle;
@@ -270,6 +272,10 @@ class WezTermPty implements vscode.Pseudoterminal {
     if (this.inputTimer) {
       clearTimeout(this.inputTimer);
       this.inputTimer = undefined;
+    }
+    if (this.noticeTimer) {
+      clearTimeout(this.noticeTimer);
+      this.noticeTimer = undefined;
     }
     this.pendingInput = "";
     this.earlyInput = "";
@@ -446,8 +452,19 @@ class WezTermPty implements vscode.Pseudoterminal {
    *  se escriben las celdas cambiadas. Nunca se borra la pantalla ni se envían
    *  saltos de línea, para no romper TUI de pantalla completa (OpenCode/nvim). */
   private emitSnapshot(data: string): void {
-    const patch = this.screen.render(data);
-    if (patch) this.writeEmitter.fire(patch);
+    const { patch, cursor } = this.screen.render(data);
+    if (patch) {
+      this.writeEmitter.fire(patch);
+      // Colocamos el cursor donde estaba el stream del pane. Es la mejor
+      // aproximación sin get-cursor-pos: mantiene el parpadeo en el cuadro.
+      const pos = this.cursor;
+      if (pos) this.writeEmitter.fire(`\x1b[${pos.row + 1};${pos.col + 1}H\x1b[?25h`);
+    }
+    // get-text no incluye la posición del cursor, y este WezTerm no expone
+    // get-cursor-pos por CLI: conservamos la última fila/columna que el TUI
+    // dibujó y recolocamos el cursor ahí tras el diff para que siga parpadeando
+    // dentro del cuadro de texto.
+    if (cursor) this.cursor = cursor;
     if (process.env.WEZTERM_PANE_PERF) {
       const now = Date.now();
       if (!this.perfLastAt) this.perfLastAt = now;
@@ -486,6 +503,21 @@ class WezTermPty implements vscode.Pseudoterminal {
     this.setSelection(undefined);
     if (!text) return false;
     void vscode.env.clipboard.writeText(text);
+    // Aviso visible durante 1,2 s, como el "copied" del TUI, sin tocar la
+    // pantalla del pane: se dibuja en la primera fila del terminal de VS Code.
+    const original = this.screen.cellAt(0, 0);
+    this.writeEmitter.fire(
+      "\x1b[s\x1b[1;1H\x1b[38;2;166;227;161m Copiado \x1b[0m\x1b[u"
+    );
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => {
+      this.noticeTimer = undefined;
+      // Restauramos la celda que ocupaba el aviso y luego repintamos el cursor.
+      this.writeEmitter.fire(
+        `\x1b[s\x1b[1;1H${original.sgr}${original.ch}\x1b[0m\x1b[u`
+      );
+      this.repaint();
+    }, 1200);
     return true;
   }
 
